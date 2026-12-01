@@ -1,0 +1,14 @@
+{
+  "name": "was-2027-submission-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "check": "node --check src/index.js && node --check public/participant.js && node --check public/admin.js",
+    "db:local": "wrangler d1 migrations apply was-2027-submissions --local",
+    "db:remote": "wrangler d1 migrations apply was-2027-submissions --remote"
+  },
+  "devDependencies": {
+    "wrangler": "4.170.0"
+  }
+}

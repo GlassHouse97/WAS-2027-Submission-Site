@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Staff review | WAS 2027 Submission Portal</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/admin.css">
+  <script type="module" src="/admin.js"></script>
+</head>
+<body class="admin-page">
+  <header class="admin-header">
+    <div class="admin-shell admin-header-inner">
+      <a class="brand" href="/" aria-label="WAS 2027 participant portal">
+        <span class="brand-mark" aria-hidden="true">W</span>
+        <span>WAS 2027</span>
+      </a>
+      <nav aria-label="Portal links">
+        <a class="nav-link" href="/">Participant portal</a>
+        <button class="admin-signout" id="signout" type="button" hidden>Sign out</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="admin-shell admin-main" id="main-content">
+    <p id="session-message" class="admin-callout" role="status">Checking your staff session…</p>
+
+    <section class="admin-login admin-card" id="login-panel" aria-labelledby="login-heading" hidden>
+      <div class="admin-login-intro">
+        <p class="admin-eyebrow">WAS 2027 Data Snowdown</p>
+        <h1 id="login-heading">Staff review</h1>
+        <p>Open the submission queue to review files and record results.</p>
+      </div>
+      <form id="login-form" class="admin-form admin-login-form" method="post">
+        <label for="password">Staff passphrase</label>
+        <input class="input" type="password" id="password" name="password" autocomplete="current-password" required maxlength="256">
+        <p class="admin-error" id="login-error" role="alert" hidden></p>
+        <button class="button button-primary" type="submit" id="login-button">Sign in</button>
+      </form>
+    </section>
+
+    <section id="dashboard" aria-labelledby="dashboard-heading" hidden>
+      <div class="admin-banner">
+        <div>
+          <p class="admin-eyebrow">Data Snowdown · Staff review</p>
+          <h1 id="dashboard-heading">Submissions</h1>
+        </div>
+        <a class="button admin-export" href="/api/admin/export.csv">Export CSV</a>
+      </div>
+      <p id="dashboard-error" class="admin-error admin-dashboard-error" role="alert" hidden></p>
+      <div class="admin-workspace">
+        <section class="admin-card admin-queue" aria-labelledby="queue-heading">
+          <div class="admin-queue-controls">
+            <div class="admin-queue-heading">
+              <h2 id="queue-heading">Review queue</h2>
+              <button class="admin-text-button" id="refresh" type="button">Refresh</button>
+            </div>
+            <form class="admin-filters" id="filter-form" role="search" aria-label="Filter submissions">
+              <div>
+                <label for="search">Search submissions</label>
+                <input id="search" class="input" type="search" placeholder="Name, email, team or receipt" maxlength="160">
+              </div>
+              <div>
+                <label for="status-filter">Status</label>
+                <select id="status-filter" class="input">
+                  <option value="">All statuses</option>
+                  <option value="submitted">Submitted</option>
+                  <option value="in_review">In review</option>
+                  <option value="scored">Scored draft</option>
+                  <option value="published">Published</option>
+                </select>
+              </div>
+            </form>
+          </div>
+          <p id="queue-message" class="admin-list-message" role="status"></p>
+          <ul class="admin-rows" id="queue-list" aria-label="Submissions"></ul>
+          <nav class="admin-pagination" id="pagination" aria-label="Submission pages" hidden>
+            <button class="button button-secondary" id="previous-page" type="button">Previous</button>
+            <button class="button button-secondary" id="next-page" type="button">Next</button>
+          </nav>
+        </section>
+
+        <section class="admin-card admin-detail" id="detail" aria-label="Submission details">
+          <div class="admin-detail-empty" id="detail-empty">
+            <h2>Submission details</h2>
+            <p>Select an entry in the review queue to open its files and score it.</p>
+          </div>
+          <div id="detail-content" hidden>
+            <div class="admin-detail-heading">
+              <div>
+                <p class="admin-eyebrow">Submission details</p>
+                <h2 id="selected-name" tabindex="-1"></h2>
+              </div>
+              <span id="selected-status" class="admin-status"></span>
+            </div>
+            <dl class="admin-metadata">
+              <div><dt>Email</dt><dd id="selected-email"></dd></div>
+              <div><dt>Team</dt><dd id="selected-team"></dd></div>
+              <div><dt>Submitted</dt><dd id="selected-date"></dd></div>
+              <div><dt>Receipt</dt><dd class="admin-receipt" id="selected-receipt"></dd></div>
+            </dl>
+            <section class="admin-notes" id="entrant-notes" aria-labelledby="entrant-notes-heading" hidden>
+              <h3 id="entrant-notes-heading">Submission notes</h3>
+              <p id="selected-notes"></p>
+            </section>
+            <section class="admin-files" aria-labelledby="files-heading">
+              <h3 id="files-heading">Submitted files</h3>
+              <ul id="selected-files"></ul>
+            </section>
+            <form class="admin-form admin-score-form" id="review-form" method="post">
+              <div class="admin-review-heading">
+                <h3>Manual scoring</h3>
+                <span class="admin-change-note" id="unsaved" hidden>Unsaved changes</span>
+              </div>
+              <fieldset id="review-fields">
+                <div>
+                  <label for="score">Score</label>
+                  <div class="admin-score-value">
+                    <input class="input" id="score" type="number" min="0" max="100" step="0.01" inputmode="decimal" aria-describedby="maximum-score">
+                    <span id="maximum-score"></span>
+                  </div>
+                </div>
+                <div>
+                  <label for="feedback">Participant feedback</label>
+                  <textarea class="input" id="feedback" rows="3" maxlength="4000" aria-describedby="feedback-help"></textarea>
+                  <p class="admin-field-help" id="feedback-help">The participant sees this feedback when you publish their score.</p>
+                </div>
+                <div>
+                  <label for="review-notes">Internal review notes</label>
+                  <textarea class="input" id="review-notes" rows="3" maxlength="4000"></textarea>
+                </div>
+                <div class="admin-review-actions">
+                  <button class="button button-secondary" type="submit" id="save-draft" value="draft">Save draft</button>
+                  <button class="button button-primary" type="submit" id="publish-score" value="publish">Publish score</button>
+                </div>
+              </fieldset>
+              <p id="review-message" class="admin-review-message" role="status" hidden></p>
+              <p id="review-error" class="admin-error" role="alert" hidden></p>
+              <button class="admin-text-button" id="load-latest" type="button" hidden>Load saved version</button>
+            </form>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer admin-footer">
+    <div class="admin-shell">WAS 2027 Data Snowdown</div>
+  </footer>
+</body>
+</html>

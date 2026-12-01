@@ -1,0 +1,6 @@
+# Local settings for throwaway test submissions. Use unique production secrets.
+ADMIN_PASSWORD=local-reviewer-password-for-dev-only
+SUBMISSION_CODE=local-snowdown-test-code
+SUBMISSIONS_OPEN=true
+SCORE_MAX=100
+WAS_URL=https://winteranalyticssummit.com/

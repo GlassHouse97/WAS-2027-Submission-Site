@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Submit your entry for the WAS 2027 Data Snowdown and check your scoring status.">
+  <title>WAS 2027 Data Snowdown | Submissions</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/participant.js"></script>
+</head>
+<body class="participant-page">
+  <header class="topbar">
+    <div class="frame topbar-inner">
+      <a class="brand" href="/" aria-label="WAS 2027 Data Snowdown home">
+        <span class="brand-mark" aria-hidden="true">W</span>
+        <span><strong>Data Snowdown</strong><small>Winter Analytics Summit</small></span>
+      </a>
+      <nav class="topbar-nav" aria-label="Main">
+        <a class="nav-link" href="https://winteranalyticssummit.com/" data-was-link>WAS website</a>
+        <a class="nav-link" href="/admin/">Admin</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="intro" aria-labelledby="page-title">
+      <div class="frame intro-inner">
+        <div class="intro-copy">
+          <p class="intro-label">WINTER ANALYTICS SUMMIT 2027</p>
+          <h1 id="page-title">Data Snowdown<br>Submission Portal</h1>
+          <p>Upload your challenge results and return here to see your score once the data team publishes it.</p>
+        </div>
+        <div class="intro-graphic" aria-hidden="true">
+          <div class="graphic-ring graphic-ring-outer"></div>
+          <div class="graphic-ring graphic-ring-inner"></div>
+          <div class="graphic-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <span class="graphic-dot graphic-dot-one"></span><span class="graphic-dot graphic-dot-two"></span>
+          <span class="graphic-cross graphic-cross-one">+</span><span class="graphic-cross graphic-cross-two">+</span>
+        </div>
+      </div>
+    </section>
+
+    <div class="frame portal-layout">
+      <section class="portal-card submission-card" aria-labelledby="submission-title">
+        <div class="card-heading">
+          <span class="card-icon" aria-hidden="true"><span class="icon-upload"></span></span>
+          <div>
+            <h2 id="submission-title">Submit your entry</h2>
+            <p>Include every file the judges need to review your work.</p>
+          </div>
+        </div>
+        <div class="notice" id="intake-notice" role="status">Checking whether submissions are open…</div>
+        <noscript><p>Enable JavaScript to upload an entry or check its status.</p></noscript>
+
+        <form id="submission-form" hidden>
+          <div class="field-row">
+            <label>Full name <input class="input" name="name" autocomplete="name" maxlength="120" required></label>
+            <label>Email address <input class="input" type="email" name="email" autocomplete="email" maxlength="254" required></label>
+          </div>
+          <div class="field-row">
+            <label>Team name <span class="optional">Optional</span><input class="input" name="team" maxlength="120"></label>
+            <label>Event submission code <input class="input" type="password" name="code" maxlength="250" autocomplete="off" required></label>
+          </div>
+          <div class="file-field">
+            <label class="field-label" for="files">Result files</label>
+            <div class="file-drop" id="drop-zone">
+              <span class="drop-icon" aria-hidden="true"><span class="icon-upload"></span></span>
+              <div class="file-input-wrap">
+                <input id="files" class="file-input" type="file" accept=".xlsx,.xls,.csv,.tsv,.pdf,.docx,.pptx,.zip,.txt,.pbix,.png,.jpg,.jpeg" multiple aria-describedby="file-help file-types">
+                <label for="files" class="button button-secondary file-button">Choose files</label>
+              </div>
+              <p id="file-help">or drag them here. Up to 5 files and 20 MB total.</p>
+            </div>
+            <p class="field-help" id="file-types">Excel, CSV, TSV, PDF, Word, PowerPoint, ZIP, TXT, Power BI, PNG, and JPG.</p>
+            <ul class="picked-files" id="picked-files" aria-label="Selected files" hidden></ul>
+            <p class="inline-error" id="file-error" role="alert" hidden></p>
+          </div>
+          <label>Notes for the data team <span class="optional">Optional</span><textarea class="input" name="notes" rows="3" maxlength="2000"></textarea></label>
+          <p class="inline-error" id="submission-error" role="alert" hidden></p>
+          <div class="form-actions">
+            <button class="button button-primary" type="submit" id="submit-button">Submit entry</button>
+            <p>Keep your receipt code to check your score later.</p>
+          </div>
+        </form>
+
+        <div id="submission-success" class="success-panel" hidden>
+          <h3>Entry received</h3>
+          <p>Save this private receipt code. You’ll need it to check your status and view your published score.</p>
+          <output class="receipt-code" id="receipt-output"></output>
+          <div class="success-actions">
+            <button class="button button-primary" type="button" id="copy-receipt">Copy receipt code</button>
+            <button class="button button-secondary" type="button" id="new-entry">Submit another entry</button>
+          </div>
+          <p id="copy-message" class="field-help" role="status"></p>
+        </div>
+      </section>
+
+      <aside class="portal-aside" aria-label="Submission status and review steps">
+        <section class="portal-card lookup-card" id="check-status" aria-labelledby="lookup-title">
+          <div class="card-heading">
+            <span class="card-icon" aria-hidden="true"><span class="icon-search"></span></span>
+            <div>
+              <h2 id="lookup-title">Check your status</h2>
+              <p>Use the private receipt code from your submission.</p>
+            </div>
+          </div>
+          <form id="lookup-form">
+            <label>Receipt code <input name="receipt" class="input" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste your receipt code" maxlength="80" required></label>
+            <button class="button button-secondary" type="submit" id="lookup-button">Check status</button>
+          </form>
+          <p class="inline-error" id="lookup-error" role="alert" hidden></p>
+          <div class="status-result" id="status-result" role="status" hidden></div>
+        </section>
+
+        <section class="review-guide" aria-labelledby="review-title">
+          <h2 id="review-title">What happens next</h2>
+          <ol role="list">
+            <li><span class="step-number" aria-hidden="true">1</span><div><strong>Save your receipt</strong><p>It appears as soon as your upload is accepted.</p></div></li>
+            <li><span class="step-number" aria-hidden="true">2</span><div><strong>The data team reviews your files</strong><p>Judges score entries manually.</p></div></li>
+            <li><span class="step-number" aria-hidden="true">3</span><div><strong>Return for your score</strong><p>Check here with your receipt code after judging.</p></div></li>
+          </ol>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <footer class="site-footer frame"><span>Winter Analytics Summit 2027</span><a href="https://winteranalyticssummit.com/" data-was-link>Winter Analytics Summit website</a></footer>
+</body>
+</html>
