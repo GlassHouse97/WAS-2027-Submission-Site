@@ -4,7 +4,7 @@ Contestants upload their challenge results and receive a private receipt code. T
 
 ## Run locally
 
-Requires Node.js 22 or newer. In PowerShell, from the repository root:
+Requires Node.js 22.12 or newer. In PowerShell, from the repository root:
 
 ```powershell
 npm ci
