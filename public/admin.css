@@ -99,6 +99,14 @@
 .admin-banner .admin-export { background: var(--ice); color: var(--navy); flex-shrink: 0; }
 .admin-banner .admin-export:hover { background: var(--paper); }
 
+.admin-code-settings { margin-bottom: 1.5rem; }
+.admin-code-settings summary { padding: .8rem 1.25rem; cursor: pointer; font-family: var(--font-heading); font-weight: 700; }
+.admin-code-settings summary:focus-visible { outline-offset: -.25rem; border-radius: var(--radius); }
+.admin-code-content { padding: 1rem 1.25rem 1.25rem; border-top: 1px solid var(--line); }
+.admin-code-status { margin-bottom: .75rem; color: var(--muted); font-size: .875rem; }
+.admin-code-form { max-width: 32rem; }
+.admin-code-fields { min-width: 0; padding: 0; margin: 0; border: 0; }
+
 .admin-workspace { display: grid; grid-template-columns: minmax(17rem, .76fr) minmax(0, 1.5fr); gap: 1.5rem; align-items: start; }
 .admin-queue-controls { padding: 1.25rem 1.25rem .75rem; }
 .admin-queue-heading h2, .admin-detail h2, .admin-detail h3 { margin: 0; font-family: var(--font-heading); line-height: 1.2; }

@@ -65,7 +65,7 @@ function config(env) {
   }
 
   return {
-    submissionsOpen: String(env.SUBMISSIONS_OPEN).trim().toLowerCase() === "true" && Boolean(env.SUBMISSION_CODE),
+    submissionsOpen: String(env.SUBMISSIONS_OPEN).trim().toLowerCase() === "true",
     scoreMax: Number.isInteger(scoreMax) && scoreMax >= 1 && scoreMax <= 10000 ? scoreMax : 100,
     wasUrl,
   };
@@ -82,9 +82,12 @@ async function uploadSchemaAvailable(database) {
 
 async function publicConfig(env) {
   const settings = config(env);
-  const multipartUploads = settings.submissionsOpen && await uploadSchemaAvailable(env.DB);
+  const submissionsOpen = settings.submissionsOpen
+    && eventCodeStatus(await readManagedEventCode(env.DB), env).source !== "none";
+  const multipartUploads = submissionsOpen && await uploadSchemaAvailable(env.DB);
   return {
     ...settings,
+    submissionsOpen,
     maxFiles: MAX_FILES,
     maxUploadBytes: multipartUploads ? MAX_UPLOAD_BYTES : LEGACY_UPLOAD_BYTES,
     multipartUploads,
@@ -157,15 +160,95 @@ async function equalSecrets(candidate, expected) {
     crypto.subtle.digest("SHA-256", encoder.encode(candidate)),
     crypto.subtle.digest("SHA-256", encoder.encode(expected)),
   ]);
-  if (typeof crypto.subtle.timingSafeEqual === "function") {
-    return crypto.subtle.timingSafeEqual(left, right);
+  return equalDigests(new Uint8Array(left), new Uint8Array(right));
+}
+
+function equalDigests(left, right) {
+  if (left.length !== right.length) return false;
+  if (typeof crypto.subtle.timingSafeEqual === "function") return crypto.subtle.timingSafeEqual(left, right);
+  let mismatch = 0;
+  for (let i = 0; i < right.length; i++) mismatch |= left[i] ^ right[i];
+  return mismatch === 0;
+}
+
+function missingEventCodeTable(error) {
+  return /\bno such table:\s*(?:main\.)?event_submission_code\b/i.test(error?.message);
+}
+
+async function readManagedEventCode(database) {
+  try {
+    // The direct D1 binding reads the primary, so a completed rotation takes effect for subsequent requests.
+    return await database.prepare("SELECT salt, digest, revision FROM event_submission_code WHERE id = 1").first();
+  } catch (error) {
+    if (missingEventCodeTable(error)) return null;
+    throw error;
+  }
+}
+
+function eventCodeStatus(managed, env) {
+  if (managed) return { source: "managed", revision: managed.revision };
+  return { source: env.SUBMISSION_CODE ? "legacy" : "none", revision: null };
+}
+
+async function digestEventCode(code, salt) {
+  const bytes = encoder.encode(JSON.stringify(["was-event-code-v1", salt, code]));
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+}
+
+async function requireEventCode(value, env) {
+  const managed = await readManagedEventCode(env.DB);
+  if (!managed && !env.SUBMISSION_CODE) throw new ApiError(403, "Submissions are currently closed.");
+
+  const code = typeof value === "string" ? value.trim() : "";
+  if (code && code.length <= 256) {
+    const matches = managed
+      ? equalDigests(await digestEventCode(code, managed.salt), fromBase64Url(managed.digest))
+      : await equalSecrets(code, env.SUBMISSION_CODE);
+    if (matches) return;
+  }
+  throw new ApiError(403, "Check your submission code and try again.");
+}
+
+async function updateEventCode(request, env) {
+  const { code: value, revision } = await readJson(request, 4096);
+  const code = typeof value === "string" ? value.trim() : "";
+  if (code.length < 12 || code.length > 256) {
+    throw new ApiError(400, "Enter an event code between 12 and 256 characters.");
+  }
+  if (/[\x00-\x1f\x7f]/.test(code)) {
+    throw new ApiError(400, "Use an event code without line breaks or other control characters.");
+  }
+  if (await equalSecrets(code, env.ADMIN_PASSWORD.trim())) {
+    throw new ApiError(400, "Choose an event code that is different from the staff passphrase.");
+  }
+  if (revision !== null && (!Number.isSafeInteger(revision) || revision < 1)) {
+    throw new ApiError(400, "A valid event code revision is required.");
   }
 
-  const candidateBytes = new Uint8Array(left);
-  const expectedBytes = new Uint8Array(right);
-  let mismatch = 0;
-  for (let i = 0; i < expectedBytes.length; i++) mismatch |= candidateBytes[i] ^ expectedBytes[i];
-  return mismatch === 0;
+  const salt = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+  const digest = toBase64Url(await digestEventCode(code, salt));
+  let saved;
+  try {
+    saved = revision === null
+      ? await env.DB.prepare(`
+        INSERT INTO event_submission_code (id, salt, digest, revision)
+        VALUES (1, ?, ?, 1)
+        ON CONFLICT(id) DO NOTHING
+        RETURNING revision
+      `).bind(salt, digest).first()
+      : await env.DB.prepare(`
+        UPDATE event_submission_code SET salt = ?, digest = ?, revision = revision + 1
+        WHERE id = 1 AND revision = ?
+        RETURNING revision
+      `).bind(salt, digest, revision).first();
+  } catch (error) {
+    if (missingEventCodeTable(error)) {
+      throw new ApiError(503, "Event code storage needs to be set up before saving a code.");
+    }
+    throw error;
+  }
+  if (!saved) throw new ApiError(409, "The event code changed. Refresh its status before saving.");
+  return json(eventCodeStatus(saved, env));
 }
 
 function checkFiles(files, maxBytes) {
@@ -188,10 +271,7 @@ function checkFiles(files, maxBytes) {
 }
 
 async function checkDetails(details, env) {
-  const { code } = details;
-  if (typeof code !== "string" || code.length > 256 || !await equalSecrets(code.trim(), env.SUBMISSION_CODE)) {
-    throw new ApiError(403, "Check your submission code and try again.");
-  }
+  await requireEventCode(details.code, env);
   const name = checkText(details.name ?? "", "name", 120, true);
   const email = checkText(details.email ?? "", "email address", 254, true);
   if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)) throw new ApiError(400, "Enter a valid email address.");
@@ -531,6 +611,12 @@ function toBase64Url(bytes) {
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
+function fromBase64Url(value) {
+  const encoded = value.replace(/-/g, "+").replace(/_/g, "/");
+  const decoded = atob(encoded.padEnd(Math.ceil(encoded.length / 4) * 4, "="));
+  return Uint8Array.from(decoded, (character) => character.charCodeAt(0));
+}
+
 function signaturePayload(expires, nonce) {
   return encoder.encode(`was-admin-v1:${expires}.${nonce}`);
 }
@@ -554,8 +640,7 @@ async function isAuthenticated(request, url, env) {
   const match = /^(\d{1,12})\.([\da-f-]{36})\.([\w-]{43})$/.exec(value);
   if (!match || Number(match[1]) <= Math.floor(Date.now() / 1000)) return false;
   const [, expires, nonce, encoded] = match;
-  const decoded = atob(encoded.replace(/-/g, "+").replace(/_/g, "/") + "=");
-  const signature = Uint8Array.from(decoded, (character) => character.charCodeAt(0));
+  const signature = fromBase64Url(encoded);
   const key = await sessionKey(env.ADMIN_PASSWORD);
   return crypto.subtle.verify("HMAC", key, signature, signaturePayload(expires, nonce));
 }
@@ -835,6 +920,11 @@ async function routeAdmin(request, url, env, context) {
   }
   if (!authenticated) throw new ApiError(401, "Sign in to continue.");
 
+  if (pathname === "/api/admin/event-code") {
+    requireMethod(request, "GET", "PUT");
+    if (request.method === "PUT") return updateEventCode(request, env);
+    return json(eventCodeStatus(await readManagedEventCode(env.DB), env));
+  }
   if (pathname === "/api/admin/submissions") {
     requireMethod(request, "GET");
     return listSubmissions(url, env.DB);

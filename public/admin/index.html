@@ -55,6 +55,29 @@
       </div>
       <p id="dashboard-error" class="admin-error admin-dashboard-error" role="alert" hidden></p>
       <p id="dashboard-message" class="admin-dashboard-message" role="status"></p>
+      <details class="admin-card admin-code-settings" id="event-code-settings">
+        <summary>Event submission code</summary>
+        <div class="admin-code-content">
+          <p id="event-code-status" class="admin-code-status" role="status"></p>
+          <form id="event-code-form" class="admin-form admin-code-form" method="post">
+            <fieldset class="admin-code-fields" id="event-code-fields">
+              <label for="event-code-value">New event submission code</label>
+              <div class="passcode-input">
+                <input class="input" type="password" id="event-code-value" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="event-code-help" required>
+                <button class="passcode-toggle" type="button" aria-controls="event-code-value" aria-label="Show event submission code" data-passcode-toggle="event submission code" title="Show event submission code" hidden><span class="passcode-eye" aria-hidden="true"></span></button>
+              </div>
+              <p class="admin-field-help" id="event-code-help">Use 12 to 256 characters. Codes are case-sensitive and spaces at the ends are trimmed. Copy the new code before saving. You can only view it while entering it.</p>
+            </fieldset>
+            <p>Saving replaces the old code for new entries when submissions are open.</p>
+            <p id="event-code-error" class="admin-error" role="alert" hidden></p>
+            <p id="event-code-message" class="admin-review-message" role="status" hidden></p>
+            <div class="admin-review-actions">
+              <button class="button button-primary" id="save-event-code" type="submit" disabled>Save event code</button>
+              <button class="admin-text-button" id="refresh-event-code-status" type="button">Refresh code status</button>
+            </div>
+          </form>
+        </div>
+      </details>
       <div class="admin-workspace">
         <section class="admin-card admin-queue" aria-labelledby="queue-heading">
           <div class="admin-queue-controls">

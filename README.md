@@ -38,24 +38,26 @@ Open the URL printed by Wrangler. The participant portal is `/` and the staff re
 
    The Worker binds to the named database and bucket in `wrangler.jsonc`. You can pin the database UUID as `database_id` under the `DB` binding. If you belong to multiple Cloudflare accounts, select the same account for local migrations and for the Git connection.
 
-4. In the Worker's **Settings → Variables and Secrets**, set the runtime values below. Use secrets for the two codes. Keep credentials in Cloudflare and in the appropriate password manager when sharing with staff.
+4. In the Worker's **Settings → Variables and Secrets**, set the runtime values below. Store `ADMIN_PASSWORD` as a secret and share it with staff through a password manager.
 
    | Runtime value | Purpose |
    | --- | --- |
    | `ADMIN_PASSWORD` | A unique random passphrase, at least 32 characters, shared with authorized reviewers. Sign-in is disabled until this is set. |
-   | `SUBMISSION_CODE` | A separate random event code to distribute to contestants with the entry instructions. |
    | `SUBMISSIONS_OPEN` | Set to `true` when the event is ready to receive entries. Leaving this unset or setting it to `false` closes intake and keeps existing receipt lookups available. |
    | `SCORE_MAX` | Optional whole number from 1 to 10,000. Defaults to 100. Each new entry keeps the maximum in effect when it was submitted. |
    | `WAS_URL` | Optional HTTPS link for the WAS navigation. Defaults to the Winter Analytics Summit homepage. |
 
-5. Open the `workers.dev` URL shown by Cloudflare. Confirm the staff login works and that the contestant page reports closed intake before sharing it. When ready, link the URL from the WAS challenge page. The portal uses a top-level link and can later use a [Worker Custom Domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) if the domain owner has an active Cloudflare zone for the domain.
+5. Open the `workers.dev` URL shown by Cloudflare. Sign in at `/admin/` and use **Event submission code** to set the shared contestant code. Confirm the intake status in the contestant portal before sharing the link and code. The portal uses a top-level link and can later use a [Worker Custom Domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) if the domain owner has an active Cloudflare zone for the domain.
 
 Future pushes to `main` trigger Workers Builds. Run `npm run db:remote` when a release introduces a new D1 migration. For an existing deployment, `0002_larger_uploads.sql` preserves the current entries and attachment records and enables 125 MiB submissions. The portal can continue accepting up to 20 MiB while this migration is pending. The migration uses the D1 database named in `wrangler.jsonc`.
+
+Apply `0004_event_submission_code.sql` before releasing admin-managed event codes. If the Worker already has a `SUBMISSION_CODE` secret, that code continues to work until a staff member saves the first code in the dashboard. New deployments can set their first code entirely in the dashboard. `SUBMISSIONS_OPEN` still determines whether the portal accepts new entries when a code is set.
 
 ## Submission and judging
 
 - Contestants enter their name, email, event code, and an optional team name and note. They can attach up to five files totaling 125 MiB (131,072,000 bytes). A single file can use the full allowance. The browser sends the files in parts to the existing private R2 bucket and shows progress. The receipt appears after all files and the entry are saved. Contestants should copy and retain it to check status and see their score.
 - Reviewers sign in at `/admin/`, search the roster, and download original files. They can record an in-review status or save a draft score, participant feedback, and internal review notes. When ready, they publish the score and participant feedback for the corresponding receipt.
+- **Event submission code** lets staff set or replace the one active code. Use a unique code of at least 12 characters and copy it before saving. The portal stores a hash and lets staff replace a lost code. After a replacement, new submissions require the new code. Existing submissions, receipt codes, and uploads already in progress remain available.
 - To clean up a test entry, open it in the review queue and choose **Delete submission**. Confirm the selected entry to remove its record, score, and uploaded files. Its receipt stops working after deletion.
 - **Export CSV** in the dashboard downloads the complete roster, including draft scores and internal notes, for staff use. The Cloudflare D1 dashboard can also query `submissions` and `submission_files`. Original files are stored in the private R2 bucket and are downloadable through the authenticated dashboard.
 

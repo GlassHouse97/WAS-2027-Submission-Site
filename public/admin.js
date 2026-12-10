@@ -21,6 +21,13 @@ const entryDate = new Intl.DateTimeFormat('en-US', {
 const pageSize = 12;
 const drafts = new Map();
 const deleteDialog = byId('delete-dialog');
+const eventCodeSettings = byId('event-code-settings');
+const eventCodeForm = byId('event-code-form');
+const eventCodeStatusLabels = {
+  managed: 'An event code set here is active.',
+  legacy: 'The previously configured event code is active.',
+  none: 'No event code is active.',
+};
 
 let authenticated = false;
 let records = [];
@@ -30,6 +37,8 @@ let rosterRequest;
 let searchTimer;
 let mutating = false;
 let deleteTarget = null;
+let eventCodeRequest = null;
+let eventCodeState = null;
 
 async function api(path, { method = 'GET', body, signal } = {}) {
   const headers = { Accept: 'application/json' };
@@ -64,6 +73,7 @@ function showSession(isAuthenticated) {
   if (isAuthenticated) return;
 
   if (deleteDialog.open) deleteDialog.close();
+  clearEventCodeSettings();
   rosterRequest?.abort();
   clearTimeout(searchTimer);
   records = [];
@@ -273,6 +283,109 @@ function setMutating(busy) {
   byId('delete-submission').disabled = busy;
   const draft = selected && drafts.get(selected.receipt);
   byId('review-fields').disabled = busy || Boolean(draft && draft.updatedAt !== selected.updatedAt);
+  syncEventCodeActions();
+}
+
+function syncEventCodeActions() {
+  const busy = mutating || Boolean(eventCodeRequest);
+  byId('save-event-code').disabled = busy || !eventCodeState;
+  byId('refresh-event-code-status').disabled = busy;
+}
+
+function clearEventCodeSettings() {
+  eventCodeRequest?.abort();
+  eventCodeRequest = null;
+  eventCodeState = null;
+  eventCodeSettings.open = false;
+  eventCodeForm.reset();
+  byId('event-code-status').textContent = '';
+  setMessage('event-code-message');
+  setMessage('event-code-error');
+  syncEventCodeActions();
+}
+
+function showEventCodeState({ source, revision }) {
+  if (!Object.hasOwn(eventCodeStatusLabels, source) || !(revision === null || Number.isSafeInteger(revision))) {
+    throw new Error('Invalid event code status.');
+  }
+  eventCodeState = { revision };
+  byId('event-code-status').textContent = eventCodeStatusLabels[source];
+}
+
+async function loadEventCodeStatus() {
+  if (!authenticated || eventCodeRequest || byId('event-code-fields').disabled) return;
+  const request = new AbortController();
+  eventCodeRequest = request;
+  eventCodeState = null;
+  syncEventCodeActions();
+  setMessage('event-code-error');
+  setMessage('event-code-message');
+  byId('event-code-status').textContent = 'Checking event code status…';
+  try {
+    const status = await api('/api/admin/event-code', { signal: request.signal });
+    if (!request.signal.aborted && authenticated) showEventCodeState(status);
+  } catch (error) {
+    if (request.signal.aborted) return;
+    if (error.status === 401) {
+      reportError(error, 'event-code-error');
+    } else {
+      byId('event-code-status').textContent = 'Event code status unavailable.';
+      setMessage('event-code-error', 'Refresh code status to try again.');
+    }
+  } finally {
+    if (eventCodeRequest === request) {
+      eventCodeRequest = null;
+      syncEventCodeActions();
+    }
+  }
+}
+
+async function saveEventCode(event) {
+  event.preventDefault();
+  if (!authenticated || mutating || deleteDialog.open || byId('signout').disabled || !eventCodeState || eventCodeRequest) return;
+  const input = byId('event-code-value');
+  const code = input.value.trim();
+  setMessage('event-code-message');
+  setMessage('event-code-error');
+  if (code.length < 12 || code.length > 256 || /[\u0000-\u001f\u007f]/.test(code)) {
+    setMessage('event-code-error', 'Use 12 to 256 characters without tabs or other control characters.');
+    input.focus();
+    return;
+  }
+
+  const { revision } = eventCodeState;
+  const saveButton = byId('save-event-code');
+  byId('event-code-fields').disabled = true;
+  saveButton.textContent = 'Saving…';
+  setMutating(true);
+  try {
+    const result = await api('/api/admin/event-code', { method: 'PUT', body: { code, revision } });
+    if (!authenticated) return;
+    if (result.source !== 'managed') throw new Error('Could not verify event code status.');
+    showEventCodeState(result);
+    eventCodeForm.reset();
+    setMessage('event-code-message', 'Event submission code saved.');
+  } catch (error) {
+    if (!authenticated) return;
+    if (error.status === 401) {
+      reportError(error, 'event-code-error');
+    } else if (error.status === 409 || !error.status || error.status >= 500) {
+      eventCodeState = null;
+      byId('event-code-status').textContent = 'Refresh code status to continue.';
+      const message = error.status === 409
+        ? 'Another staff member changed the event code. Refresh code status and review it before saving again.'
+        : 'The portal could not confirm whether the code was saved. Refresh code status before trying again.';
+      setMessage('event-code-error', message);
+    } else if (error.status === 400) {
+      setMessage('event-code-error', 'Use 12 to 256 characters and choose a code that differs from the staff passphrase.');
+    } else {
+      setMessage('event-code-error', 'The portal could not save the event code. Try again.');
+    }
+  } finally {
+    byId('event-code-fields').disabled = false;
+    saveButton.textContent = 'Save event code';
+    setMutating(false);
+  }
 }
 
 async function saveReview(event) {
@@ -440,6 +553,7 @@ byId('login-form').addEventListener('submit', async (event) => {
 byId('signout').addEventListener('click', async () => {
   if (mutating || deleteDialog.open) return;
   byId('signout').disabled = true;
+  clearEventCodeSettings();
   try {
     await api('/api/admin/logout', { method: 'POST' });
     showSession(false);
@@ -452,6 +566,11 @@ byId('signout').addEventListener('click', async () => {
   }
 });
 
+eventCodeSettings.addEventListener('toggle', () => {
+  if (eventCodeSettings.open) void loadEventCodeStatus();
+});
+eventCodeForm.addEventListener('submit', saveEventCode);
+byId('refresh-event-code-status').addEventListener('click', () => { void loadEventCodeStatus(); });
 byId('filter-form').addEventListener('submit', (event) => {
   event.preventDefault();
   resetQueue();
