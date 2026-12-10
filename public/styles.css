@@ -111,6 +111,10 @@ textarea.input { resize: vertical; }
 .picked-files { list-style: none; padding: 0; margin: .6rem 0 0; display: grid; gap: .3rem; }
 .picked-files li { display: flex; align-items: center; justify-content: space-between; gap: .5rem; background: var(--background); padding: .34rem .45rem .34rem .65rem; border-radius: 8px; font-size: .88rem; overflow-wrap: anywhere; }
 .picked-files .button { min-height: 32px; padding: .3rem .48rem; font-size: .82rem; }
+.submission-fields { display: grid; gap: 1.05rem; margin: 0; padding: 0; border: 0; min-inline-size: 0; }
+.submission-fields:disabled .file-button { opacity: .65; cursor: default; }
+.upload-progress { display: grid; gap: .45rem; color: var(--muted); font-size: .9rem; }
+.upload-progress progress { display: block; width: 100%; height: .75rem; accent-color: var(--action); }
 .form-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem 1rem; }
 .form-actions p { color: var(--muted); font-size: .86rem; }
 .inline-error { color: var(--red); font-size: .9rem; margin-top: .4rem; }

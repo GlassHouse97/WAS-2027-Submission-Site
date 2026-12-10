@@ -50,11 +50,11 @@ Open the URL printed by Wrangler. The participant portal is `/` and the staff re
 
 5. Open the `workers.dev` URL shown by Cloudflare. Confirm the staff login works and that the contestant page reports closed intake before sharing it. When ready, link the URL from the WAS challenge page. The portal uses a top-level link and can later use a [Worker Custom Domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) if the domain owner has an active Cloudflare zone for the domain.
 
-Future pushes to `main` trigger Workers Builds. Run `npm run db:remote` when a release introduces a new D1 migration. Deploy and migration commands target the project named in `wrangler.jsonc`.
+Future pushes to `main` trigger Workers Builds. Run `npm run db:remote` when a release introduces a new D1 migration. For an existing deployment, `0002_larger_uploads.sql` preserves the current entries and attachment records and enables 125 MiB submissions. The portal can continue accepting up to 20 MiB while this migration is pending. The migration uses the D1 database named in `wrangler.jsonc`.
 
 ## Submission and judging
 
-- Contestants enter their name, email, event code, and an optional team name and note. They can attach up to five files totaling 20 MB. The receipt appears immediately after a successful submission. Contestants should copy and retain it to check status and see their score.
+- Contestants enter their name, email, event code, and an optional team name and note. They can attach up to five files totaling 125 MiB (131,072,000 bytes). A single file can use the full allowance. The browser sends the files in parts to the existing private R2 bucket and shows progress. The receipt appears after all files and the entry are saved. Contestants should copy and retain it to check status and see their score.
 - Reviewers sign in at `/admin/`, search the roster, and download original files. They can record an in-review status or save a draft score, participant feedback, and internal review notes. When ready, they publish the score and participant feedback for the corresponding receipt.
 - **Export CSV** in the dashboard downloads the complete roster, including draft scores and internal notes, for staff use. The Cloudflare D1 dashboard can also query `submissions` and `submission_files`. Original files are stored in the private R2 bucket and are downloadable through the authenticated dashboard.
 

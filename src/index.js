@@ -1,6 +1,12 @@
 const MAX_FILES = 5;
-const MAX_FILE_BYTES = 20 * 1024 * 1024;
-const MAX_MULTIPART_BYTES = MAX_FILE_BYTES + 256 * 1024;
+const LEGACY_UPLOAD_BYTES = 20 * 1024 * 1024;
+const MAX_LEGACY_BODY_BYTES = LEGACY_UPLOAD_BYTES + 256 * 1024;
+const MAX_UPLOAD_BYTES = 125 * 1024 * 1024;
+const UPLOAD_PART_BYTES = 8 * 1024 * 1024;
+const UPLOAD_TTL_MS = 2 * 60 * 60 * 1000;
+const UPLOAD_GRACE_MS = 15 * 60 * 1000;
+const CLEANUP_BATCH_SIZE = 4;
+const UPLOAD_EXPIRED = "This upload session expired. Start a new submission.";
 const SESSION_SECONDS = 8 * 60 * 60;
 const MAX_PAGE_SIZE = 100;
 const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -64,6 +70,26 @@ function config(env) {
   };
 }
 
+async function uploadSchemaAvailable(database) {
+  try {
+    await database.prepare("SELECT 1 FROM upload_sessions LIMIT 1").first();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function publicConfig(env) {
+  const settings = config(env);
+  const multipartUploads = settings.submissionsOpen && await uploadSchemaAvailable(env.DB);
+  return {
+    ...settings,
+    maxFiles: MAX_FILES,
+    maxUploadBytes: multipartUploads ? MAX_UPLOAD_BYTES : LEGACY_UPLOAD_BYTES,
+    multipartUploads,
+  };
+}
+
 async function rateLimit(request, limiter) {
   if (!limiter) return;
   const address = request.headers.get("CF-Connecting-IP") || "local";
@@ -73,11 +99,16 @@ async function rateLimit(request, limiter) {
   }
 }
 
-async function readBody(request, mediaType, maxBytes, parse) {
+function requireMediaType(request, mediaType) {
   const contentType = request.headers.get("Content-Type") || "";
   if (contentType.split(";")[0].trim().toLowerCase() !== mediaType) {
     throw new ApiError(415, "Unsupported request format.");
   }
+  return contentType;
+}
+
+async function readBody(request, mediaType, maxBytes, parse) {
+  const contentType = requireMediaType(request, mediaType);
   if (Number(request.headers.get("Content-Length")) > maxBytes) {
     throw new ApiError(413, "This request is too large.");
   }
@@ -136,21 +167,79 @@ async function equalSecrets(candidate, expected) {
   return mismatch === 0;
 }
 
-function checkFiles(files) {
-  if (files.length < 1 || files.length > MAX_FILES) {
+function checkFiles(files, maxBytes) {
+  if (!Array.isArray(files) || files.length < 1 || files.length > MAX_FILES) {
     throw new ApiError(400, "Attach between 1 and 5 files.");
   }
   let totalBytes = 0;
   return files.map((file) => {
-    if (!(file instanceof File) || file.size === 0) throw new ApiError(400, "Each attachment must be a nonempty file.");
+    if (typeof file?.name !== "string" || !Number.isSafeInteger(file.size) || file.size <= 0) {
+      throw new ApiError(400, "Each attachment must be a nonempty file.");
+    }
     const name = file.name.normalize("NFC").replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\\/:*?"<>|]/g, "_").trim();
     if (name.length > 180) throw new ApiError(400, "Use attachment names of 180 characters or fewer.");
     if (!FILE_EXTENSION.test(name)) throw new ApiError(400, `The file type for “${name}” is unsupported.`);
 
     totalBytes += file.size;
-    if (totalBytes > MAX_FILE_BYTES) throw new ApiError(413, "Attachments must total 20 MB or less.");
-    return { file, name, id: crypto.randomUUID() };
+    if (totalBytes > maxBytes) throw new ApiError(413, `Attachments must total ${maxBytes / (1024 * 1024)} MiB or less.`);
+    return { name, size: file.size, id: crypto.randomUUID() };
   });
+}
+
+async function checkDetails(details, env) {
+  const { code } = details;
+  if (typeof code !== "string" || code.length > 256 || !await equalSecrets(code.trim(), env.SUBMISSION_CODE)) {
+    throw new ApiError(403, "Check your submission code and try again.");
+  }
+  const name = checkText(details.name ?? "", "name", 120, true);
+  const email = checkText(details.email ?? "", "email address", 254, true);
+  if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)) throw new ApiError(400, "Enter a valid email address.");
+  const team = checkText(details.team ?? "", "team name", 120);
+  const notes = checkText(details.notes ?? "", "submission notes", 2000);
+  return { name, email, team, notes };
+}
+
+function attachmentKey(receipt, id) {
+  return `submissions/${receipt}/${id}`;
+}
+
+async function findSavedSubmission(database, receipt) {
+  return database.prepare("SELECT receipt FROM submissions WHERE receipt = ?").bind(receipt).first();
+}
+
+async function saveSubmission(database, receipt, details, files, sessionPayload) {
+  const now = new Date().toISOString();
+  const guard = sessionPayload === undefined ? "" : `WHERE EXISTS (
+    SELECT 1 FROM upload_sessions WHERE receipt = ? AND payload = ? AND expires_at > ?
+  )`;
+  const values = sessionPayload === undefined ? [] : [receipt, sessionPayload, Date.now()];
+  const statements = [
+    database.prepare(`
+      INSERT INTO submissions (receipt, name, email, team, notes, submitted_at, updated_at, max_score)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ? ${guard}
+    `).bind(receipt, details.name, details.email, details.team, details.notes, now, now, details.maxScore, ...values),
+    ...files.map(({ id, name, size }, position) => database.prepare(`
+      INSERT INTO submission_files (id, receipt, position, name, size, object_key)
+      SELECT ?, ?, ?, ?, ?, ? ${guard}
+    `).bind(id, receipt, position, name, size, attachmentKey(receipt, id), ...values)),
+  ];
+  if (sessionPayload !== undefined) {
+    // Only a session that also inserted its submission row can be removed by completion.
+    statements.push(database.prepare(`
+      DELETE FROM upload_sessions WHERE receipt = ? AND payload = ?
+      AND EXISTS (SELECT 1 FROM submissions WHERE receipt = ?)
+    `).bind(receipt, sessionPayload, receipt));
+  }
+
+  try {
+    const [insert] = await database.batch(statements);
+    if (insert.meta.changes === 1) return true;
+  } catch (error) {
+    // A timed-out write may still commit. Keep private objects so a committed row never loses its files.
+    if (await findSavedSubmission(database, receipt)) return true;
+    throw error;
+  }
+  return Boolean(await findSavedSubmission(database, receipt));
 }
 
 async function storeFile(bucket, key, file) {
@@ -167,53 +256,244 @@ async function createSubmission(request, env) {
   if (!settings.submissionsOpen) throw new ApiError(403, "Submissions are currently closed.");
   await rateLimit(request, env.UPLOAD_RATE_LIMITER);
 
-  const form = await readBody(request, "multipart/form-data", MAX_MULTIPART_BYTES, (response) => response.formData());
-  const code = form.get("code");
-  if (typeof code !== "string" || code.length > 256 || !await equalSecrets(code.trim(), env.SUBMISSION_CODE)) {
-    throw new ApiError(403, "Check your submission code and try again.");
-  }
-  const name = checkText(form.get("name") ?? "", "name", 120, true);
-  const email = checkText(form.get("email") ?? "", "email address", 254, true);
-  if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)) throw new ApiError(400, "Enter a valid email address.");
-  const team = checkText(form.get("team") ?? "", "team name", 120);
-  const notes = checkText(form.get("notes") ?? "", "submission notes", 2000);
-  const files = checkFiles(form.getAll("files"));
+  const form = await readBody(request, "multipart/form-data", MAX_LEGACY_BODY_BYTES, (response) => response.formData());
+  const details = await checkDetails({
+    code: form.get("code"),
+    name: form.get("name"),
+    email: form.get("email"),
+    team: form.get("team"),
+    notes: form.get("notes"),
+  }, env);
+  const rawFiles = form.getAll("files");
+  if (rawFiles.some((file) => !(file instanceof File))) throw new ApiError(400, "Each attachment must be a nonempty file.");
+  const files = checkFiles(rawFiles, LEGACY_UPLOAD_BYTES);
   const receipt = crypto.randomUUID();
-  const now = new Date().toISOString();
-  const attachments = files.map((attachment) => ({
-    ...attachment,
-    key: `submissions/${receipt}/${attachment.id}`,
-  }));
 
   try {
-    for (const { key, file } of attachments) await storeFile(env.FILES, key, file);
+    for (const [position, file] of rawFiles.entries()) {
+      await storeFile(env.FILES, attachmentKey(receipt, files[position].id), file);
+    }
   } catch (error) {
     try {
-      await env.FILES.delete(attachments.map(({ key }) => key));
+      await env.FILES.delete(files.map(({ id }) => attachmentKey(receipt, id)));
     } catch {
       console.error("Could not clean up an incomplete upload.");
     }
     throw error;
   }
 
+  await saveSubmission(env.DB, receipt, { ...details, maxScore: settings.scoreMax }, files);
+  return json({ receipt }, 201);
+}
+
+function resumeUpload(env, receipt, file) {
+  return env.FILES.resumeMultipartUpload(attachmentKey(receipt, file.id), file.uploadId);
+}
+
+function missingMultipart(error) {
+  return /\b10024\b|NoSuchUpload|multipart upload.*(?:does not exist|not found)/i.test(error?.message);
+}
+
+async function abortUpload(env, receipt, file) {
   try {
-    await env.DB.batch([
-      env.DB.prepare(`
-        INSERT INTO submissions (receipt, name, email, team, notes, submitted_at, updated_at, max_score)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `).bind(receipt, name, email, team, notes, now, now, settings.scoreMax),
-      ...attachments.map(({ id, name: fileName, file, key }, position) => env.DB.prepare(`
-        INSERT INTO submission_files (id, receipt, position, name, size, object_key)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).bind(id, receipt, position, fileName, file.size, key)),
-    ]);
+    await resumeUpload(env, receipt, file).abort();
   } catch (error) {
-    // A timed-out write may still commit. Keep private objects so a committed row never loses its files.
-    const saved = await env.DB.prepare("SELECT receipt FROM submissions WHERE receipt = ?").bind(receipt).first();
-    if (!saved) throw error;
+    if (!missingMultipart(error)) throw error;
+  }
+}
+
+async function startUpload(request, env) {
+  const settings = config(env);
+  if (!settings.submissionsOpen) throw new ApiError(403, "Submissions are currently closed.");
+  await rateLimit(request, env.UPLOAD_RATE_LIMITER);
+  const body = await readJson(request, 64 * 1024);
+  const details = await checkDetails(body, env);
+  const files = checkFiles(body.files, MAX_UPLOAD_BYTES);
+  if (!await uploadSchemaAvailable(env.DB)) {
+    throw new ApiError(503, "Large uploads are temporarily unavailable. Refresh the page and try again.");
   }
 
-  return json({ receipt }, 201);
+  const receipt = crypto.randomUUID();
+  const uploads = [];
+  try {
+    for (const file of files) {
+      const upload = await env.FILES.createMultipartUpload(attachmentKey(receipt, file.id), {
+        httpMetadata: { contentType: "application/octet-stream" },
+      });
+      uploads.push({ ...file, uploadId: upload.uploadId });
+    }
+  } catch (error) {
+    await Promise.allSettled(uploads.map((file) => abortUpload(env, receipt, file)));
+    throw error;
+  }
+
+  const payload = JSON.stringify({ ...details, maxScore: settings.scoreMax, files: uploads });
+  const expiresAt = Date.now() + UPLOAD_TTL_MS;
+  try {
+    await env.DB.prepare("INSERT INTO upload_sessions (receipt, payload, expires_at) VALUES (?, ?, ?)")
+      .bind(receipt, payload, expiresAt).run();
+  } catch (error) {
+    // Leave an uncertain write recoverable. Unstarted R2 uploads age out through R2's own lifecycle.
+    if (!await readUploadSession(env.DB, receipt)) throw error;
+  }
+  return json({ receipt, partSize: UPLOAD_PART_BYTES, files: files.map(({ id }) => ({ id })) }, 201);
+}
+
+async function readUploadSession(database, receipt) {
+  const row = await database.prepare("SELECT payload FROM upload_sessions WHERE receipt = ? AND expires_at > ?")
+    .bind(receipt, Date.now()).first();
+  if (!row) return null;
+  const details = JSON.parse(row.payload);
+  return details.cleaning ? null : { payload: row.payload, details };
+}
+
+async function putUploadPart(request, env, rawReceipt, rawFile, rawPartNumber) {
+  requireMediaType(request, "application/octet-stream");
+  const receipt = validId(rawReceipt, "Upload not found.");
+  const id = validId(rawFile, "Attachment not found.");
+  const partNumber = Number(rawPartNumber);
+  const session = await readUploadSession(env.DB, receipt);
+  if (!session) throw new ApiError(410, UPLOAD_EXPIRED);
+  const file = session.details.files.find((attachment) => attachment.id === id);
+  if (!file) throw new ApiError(404, "Attachment not found.");
+  if (!/^\d+$/.test(rawPartNumber) || !Number.isInteger(partNumber) ||
+      partNumber < 1 || partNumber > Math.ceil(file.size / UPLOAD_PART_BYTES)) {
+    throw new ApiError(400, "The attachment part number is invalid.");
+  }
+
+  const size = Math.min(UPLOAD_PART_BYTES, file.size - (partNumber - 1) * UPLOAD_PART_BYTES);
+  const contentLength = request.headers.get("Content-Length");
+  const sizeError = "The attachment part did not contain the expected number of bytes.";
+  if (!request.body || (contentLength !== null && Number(contentLength) !== size)) {
+    throw new ApiError(400, sizeError);
+  }
+
+  let received = 0;
+  let wrongSize = false;
+  const body = request.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      received += chunk.byteLength;
+      if (received > size) {
+        wrongSize = true;
+        controller.error(new Error(sizeError));
+      } else {
+        controller.enqueue(chunk);
+      }
+    },
+    flush(controller) {
+      if (received !== size) {
+        wrongSize = true;
+        controller.error(new Error(sizeError));
+      }
+    },
+  }));
+  const stream = new FixedLengthStream(size);
+  const upload = resumeUpload(env, receipt, file);
+  try {
+    const [part] = await Promise.all([
+      upload.uploadPart(partNumber, stream.readable),
+      body.pipeTo(stream.writable),
+    ]);
+    return json({ partNumber: part.partNumber, etag: part.etag });
+  } catch (error) {
+    if (wrongSize) throw new ApiError(400, sizeError);
+    if (missingMultipart(error)) throw new ApiError(410, UPLOAD_EXPIRED);
+    throw error;
+  }
+}
+
+function partsByFile(manifest, files) {
+  const invalid = "Every attachment must include all of its uploaded parts.";
+  if (!Array.isArray(manifest) || manifest.length !== files.length) throw new ApiError(400, invalid);
+  const entries = new Map(manifest.map((entry) => [entry?.id, entry?.parts]));
+  return files.map((file) => {
+    const parts = entries.get(file.id);
+    if (!Array.isArray(parts) || parts.length !== Math.ceil(file.size / UPLOAD_PART_BYTES)) {
+      throw new ApiError(400, invalid);
+    }
+    const result = new Map();
+    for (const part of parts) {
+      if (!Number.isInteger(part?.partNumber) || part.partNumber < 1 || part.partNumber > parts.length ||
+          result.has(part.partNumber) || typeof part?.etag !== "string" || !/^[!-~]{1,512}$/.test(part.etag)) {
+        throw new ApiError(400, invalid);
+      }
+      result.set(part.partNumber, { partNumber: part.partNumber, etag: part.etag });
+    }
+    return [...result.values()].sort((left, right) => left.partNumber - right.partNumber);
+  });
+}
+
+async function finishObject(env, receipt, file, parts) {
+  let stored;
+  try {
+    stored = await resumeUpload(env, receipt, file).complete(parts);
+  } catch (error) {
+    // Retrying a partially finalized entry, or completing it concurrently, can encounter finished files.
+    stored = await env.FILES.head(attachmentKey(receipt, file.id));
+    if (!stored) {
+      if (/\b(?:10025|10048)\b|InvalidPart/i.test(error?.message)) {
+        throw new ApiError(409, "An attachment is missing an uploaded part. Retry the upload.");
+      }
+      throw error;
+    }
+  }
+  if (stored.size !== file.size) throw new Error("Finalized attachment size does not match the manifest.");
+}
+
+async function completeUpload(request, env, rawReceipt) {
+  const receipt = validId(rawReceipt, "Upload not found.");
+  const manifest = await readJson(request, 64 * 1024);
+  const session = await readUploadSession(env.DB, receipt);
+  if (!session) {
+    if (await findSavedSubmission(env.DB, receipt)) return json({ receipt });
+    throw new ApiError(410, UPLOAD_EXPIRED);
+  }
+  const { payload, details } = session;
+  const parts = partsByFile(manifest.files, details.files);
+  const now = Date.now();
+  // Keep the session clear of cleanup while R2 assembles the files. Simultaneous requests can all finalize.
+  const extension = await env.DB.prepare(`
+    UPDATE upload_sessions SET expires_at = MAX(expires_at, ?)
+    WHERE receipt = ? AND payload = ? AND expires_at > ?
+  `).bind(now + UPLOAD_GRACE_MS, receipt, payload, now).run();
+  if (extension.meta.changes === 1) {
+    for (const [index, file] of details.files.entries()) {
+      await finishObject(env, receipt, file, parts[index]);
+    }
+    if (await saveSubmission(env.DB, receipt, details, details.files, payload)) return json({ receipt });
+  }
+  if (await findSavedSubmission(env.DB, receipt)) return json({ receipt });
+  throw new ApiError(410, UPLOAD_EXPIRED);
+}
+
+async function cleanupExpiredUploads(env) {
+  if (!await uploadSchemaAvailable(env.DB)) return;
+  const now = Date.now();
+  const { results } = await env.DB.prepare(`
+    SELECT receipt, payload FROM upload_sessions WHERE expires_at <= ?
+    ORDER BY expires_at LIMIT ?
+  `).bind(now, CLEANUP_BATCH_SIZE).all();
+  for (const { receipt, payload } of results) {
+    try {
+      const details = JSON.parse(payload);
+      const cleaning = JSON.stringify({ ...details, cleaning: true });
+      // Claim cleanup before touching any object. A completion transaction checks this same payload.
+      const claimed = await env.DB.prepare(`
+        UPDATE upload_sessions SET payload = ?, expires_at = ?
+        WHERE receipt = ? AND payload = ? AND expires_at <= ?
+      `).bind(cleaning, Date.now() + UPLOAD_GRACE_MS, receipt, payload, now).run();
+      if (claimed.meta.changes !== 1) continue;
+      if (!await findSavedSubmission(env.DB, receipt)) {
+        for (const file of details.files) await abortUpload(env, receipt, file);
+        await env.FILES.delete(details.files.map(({ id }) => attachmentKey(receipt, id)));
+      }
+      await env.DB.prepare("DELETE FROM upload_sessions WHERE receipt = ? AND payload = ?")
+        .bind(receipt, cleaning).run();
+    } catch {
+      // Keep the session so the next cleanup can retry the unfinished work.
+      console.error("Could not clean up an expired upload session.");
+    }
+  }
 }
 
 function validId(id, message) {
@@ -530,11 +810,25 @@ async function routeApi(request, url, env) {
   const { pathname } = url;
   if (pathname === "/api/config") {
     requireMethod(request, "GET");
-    return json(config(env));
+    return json(await publicConfig(env));
   }
   if (pathname === "/api/submissions") {
     requireMethod(request, "POST");
     return createSubmission(request, env);
+  }
+  if (pathname === "/api/uploads") {
+    requireMethod(request, "POST");
+    return startUpload(request, env);
+  }
+  const completed = /^\/api\/uploads\/([^/]+)\/complete$/.exec(pathname);
+  if (completed) {
+    requireMethod(request, "POST");
+    return completeUpload(request, env, completed[1]);
+  }
+  const part = /^\/api\/uploads\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(pathname);
+  if (part) {
+    requireMethod(request, "PUT");
+    return putUploadPart(request, env, part[1], part[2], part[3]);
   }
   if (pathname === "/api/admin" || pathname.startsWith("/api/admin/")) return routeAdmin(request, url, env);
   const receipt = /^\/api\/submissions\/([^/]+)$/.exec(pathname);
@@ -546,6 +840,9 @@ async function routeApi(request, url, env) {
 }
 
 export default {
+  scheduled(_controller, env, context) {
+    context.waitUntil(cleanupExpiredUploads(env));
+  },
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname !== "/api" && !url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
