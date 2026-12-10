@@ -115,7 +115,7 @@
 .admin-rows li { border-top: 1px solid var(--line); }
 .admin-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) fit-content(52%);
   gap: .75rem;
   width: 100%;
   padding: .85rem 1.1rem;
@@ -137,15 +137,16 @@
 .admin-status {
   display: inline-block;
   padding: .2rem .55rem;
-  border-radius: 999px;
+  border-radius: .7rem;
   background: var(--background);
   color: var(--ink);
   font-size: .875rem;
   font-weight: 700;
   line-height: 1.35;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
+.admin-row .admin-status { justify-self: end; text-align: center; }
 .admin-status[data-status="in_review"] { background: var(--ice); }
 .admin-status[data-status="scored"] { color: #853e3e; background: #faeae7; }
 .admin-status[data-status="published"] { color: var(--action); background: var(--accent-soft); }
@@ -156,6 +157,7 @@
 .admin-detail-empty { padding-block: 1rem; }
 .admin-detail-empty p { margin-top: .45rem; color: var(--muted); }
 .admin-detail-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: .75rem; }
+.admin-detail-heading .admin-status { max-inline-size: min(50%, 16rem); }
 .admin-detail-heading h2 { margin-top: .3rem; font-size: clamp(1.4rem, 2.5vw, 1.85rem); overflow-wrap: anywhere; }
 .admin-metadata { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .9rem; margin: 1.2rem 0 0; }
 .admin-metadata dt { font-size: .875rem; color: var(--muted); }
@@ -196,6 +198,10 @@
   .admin-header nav .nav-link { font-size: .875rem; }
   .admin-signout { padding-block: .25rem; }
   .admin-banner { flex-wrap: wrap; gap: 1rem; }
+  .admin-row { grid-template-columns: minmax(0, 1fr); gap: .4rem; }
+  .admin-row .admin-status { justify-self: start; text-align: start; }
+  .admin-detail-heading { flex-direction: column; }
+  .admin-detail-heading .admin-status { max-inline-size: 100%; }
   .admin-metadata { grid-template-columns: minmax(0, 1fr); }
   .admin-review-actions .button { width: 100%; }
 }

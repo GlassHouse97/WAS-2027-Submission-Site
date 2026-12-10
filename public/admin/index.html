@@ -66,10 +66,10 @@
                 <label for="status-filter">Status</label>
                 <select id="status-filter" class="input">
                   <option value="">All statuses</option>
-                  <option value="submitted">Submitted</option>
-                  <option value="in_review">In review</option>
-                  <option value="scored">Scored draft</option>
-                  <option value="published">Published</option>
+                  <option value="submitted">Waiting to be graded</option>
+                  <option value="in_review">Grading in progress</option>
+                  <option value="scored">Draft score saved</option>
+                  <option value="published">Score visible to contestant</option>
                 </select>
               </div>
             </form>
@@ -125,7 +125,7 @@
                 <div>
                   <label for="feedback">Participant feedback</label>
                   <textarea class="input" id="feedback" rows="3" maxlength="4000" aria-describedby="feedback-help"></textarea>
-                  <p class="admin-field-help" id="feedback-help">The participant sees this feedback when you publish their score.</p>
+                  <p class="admin-field-help" id="feedback-help">Feedback is optional. Contestants see any feedback you enter when you publish their score.</p>
                 </div>
                 <div>
                   <label for="review-notes">Internal review notes</label>

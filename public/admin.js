@@ -1,9 +1,8 @@
 const byId = (id) => document.getElementById(id);
 const statusLabels = {
-  submitted: 'Submitted',
-  in_review: 'In review',
-  scored: 'Scored draft',
-  published: 'Published',
+  submitted: 'Waiting to be graded',
+  in_review: 'Grading in progress',
+  published: 'Score visible to contestant',
 };
 const easternTime = new Intl.DateTimeFormat('en-US', {
   month: 'short',
@@ -90,8 +89,12 @@ function stamp(format, time) {
   return Number.isNaN(date.getTime()) ? 'Date unavailable' : format.format(date);
 }
 
-function showStatus(element, status) {
+function showStatus(element, { status, feedback }) {
   element.dataset.status = status;
+  if (status === 'scored') {
+    element.textContent = feedback?.trim() ? 'Draft score · Ready to publish' : 'Draft score · Needs feedback';
+    return;
+  }
   element.textContent = statusLabels[status] || 'Unknown status';
 }
 
@@ -116,7 +119,7 @@ function renderQueue() {
 
     const status = document.createElement('span');
     status.className = 'admin-status';
-    showStatus(status, record.status);
+    showStatus(status, record);
     button.append(summary, status);
     item.append(button);
     return item;
@@ -214,7 +217,7 @@ function selectSubmission(entry) {
   }
 
   byId('selected-name').textContent = entry.name;
-  showStatus(byId('selected-status'), entry.status);
+  showStatus(byId('selected-status'), entry);
   byId('selected-email').textContent = entry.email;
   byId('selected-team').textContent = entry.team || '—';
   byId('selected-date').textContent = stamp(easternTime, entry.submittedAt);
