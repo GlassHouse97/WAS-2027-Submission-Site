@@ -7,6 +7,7 @@
   <title>WAS 2027 Data Snowdown | Submissions</title>
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/passcode.js"></script>
   <script type="module" src="/participant.js"></script>
 </head>
 <body class="participant-page">
@@ -55,7 +56,13 @@
             </div>
             <div class="field-row">
               <label>Team name <span class="optional">Optional</span><input class="input" name="team" maxlength="120"></label>
-              <label>Event submission code <input class="input" type="password" name="code" maxlength="250" autocomplete="off" required></label>
+              <div>
+                <label for="event-submission-code">Event submission code</label>
+                <div class="passcode-input">
+                  <input class="input" type="password" id="event-submission-code" name="code" maxlength="250" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+                  <button class="passcode-toggle" type="button" aria-controls="event-submission-code" aria-label="Show event submission code" data-passcode-toggle="event submission code" title="Show event submission code" hidden><span class="passcode-eye" aria-hidden="true"></span></button>
+                </div>
+              </div>
             </div>
             <div class="file-field">
               <label class="field-label" for="files">Result files</label>

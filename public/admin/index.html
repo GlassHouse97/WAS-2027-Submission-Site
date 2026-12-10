@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/admin.css">
   <script type="module" src="/admin.js"></script>
+  <script type="module" src="/passcode.js"></script>
 </head>
 <body class="admin-page">
   <header class="admin-header">
@@ -35,7 +36,10 @@
       </div>
       <form id="login-form" class="admin-form admin-login-form" method="post">
         <label for="password">Staff passphrase</label>
-        <input class="input" type="password" id="password" name="password" autocomplete="current-password" required maxlength="256">
+        <div class="passcode-input">
+          <input class="input" type="password" id="password" name="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" required maxlength="256">
+          <button class="passcode-toggle" type="button" aria-controls="password" aria-label="Show staff passphrase" data-passcode-toggle="staff passphrase" title="Show staff passphrase" hidden><span class="passcode-eye" aria-hidden="true"></span></button>
+        </div>
         <p class="admin-error" id="login-error" role="alert" hidden></p>
         <button class="button button-primary" type="submit" id="login-button">Sign in</button>
       </form>

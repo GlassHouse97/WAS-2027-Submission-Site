@@ -92,6 +92,50 @@ h1, h2, h3 { font-family: var(--font-heading); }
 .input { display: block; width: 100%; padding: .61rem .73rem; min-height: 44px; border: 1px solid var(--line); border-bottom-color: #8095a3; border-radius: 4px; background: #fafcfc; color: var(--ink); font-size: 1rem; }
 .participant-page label > .input { margin-top: .34rem; }
 .input::placeholder { color: #65728b; }
+.passcode-input { position: relative; }
+.participant-page .passcode-input { margin-top: .34rem; }
+.passcode-input > .input { padding-inline-end: 3rem; }
+.passcode-input .input::-ms-reveal { display: none; }
+.passcode-toggle {
+  position: absolute;
+  inset: 0 1px 0 auto;
+  width: 2.75rem;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--action);
+  cursor: pointer;
+}
+.passcode-toggle:hover { background: var(--accent-soft); }
+.passcode-toggle:focus-visible { outline-offset: -4px; }
+.passcode-eye {
+  position: relative;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid currentColor;
+  border-radius: 75% 15%;
+  transform: rotate(45deg);
+}
+.passcode-eye::before, .passcode-toggle[data-visible="true"] .passcode-eye::after {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  content: '';
+  background: currentColor;
+}
+.passcode-eye::before {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+.passcode-toggle[data-visible="true"] .passcode-eye::after {
+  width: 20px;
+  height: 1.5px;
+  transform: translate(-50%, -50%) rotate(-90deg);
+}
 textarea.input { resize: vertical; }
 .optional { color: var(--muted); font-size: .82rem; font-weight: 500; margin-inline-start: .24rem; }
 .button { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; padding: .62rem 1.15rem; border: 1px solid transparent; border-radius: 999px; min-height: 44px; font-size: .9rem; font-weight: 700; line-height: 1.2; text-decoration: none; cursor: pointer; white-space: normal; }
