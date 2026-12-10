@@ -20,6 +20,7 @@ const entryDate = new Intl.DateTimeFormat('en-US', {
 });
 const pageSize = 12;
 const drafts = new Map();
+const deleteDialog = byId('delete-dialog');
 
 let authenticated = false;
 let records = [];
@@ -27,7 +28,8 @@ let selected = null;
 let pageOffset = 0;
 let rosterRequest;
 let searchTimer;
-let saving = false;
+let mutating = false;
+let deleteTarget = null;
 
 async function api(path, { method = 'GET', body, signal } = {}) {
   const headers = { Accept: 'application/json' };
@@ -61,6 +63,7 @@ function showSession(isAuthenticated) {
   byId('signout').hidden = !isAuthenticated;
   if (isAuthenticated) return;
 
+  if (deleteDialog.open) deleteDialog.close();
   rosterRequest?.abort();
   clearTimeout(searchTimer);
   records = [];
@@ -71,6 +74,7 @@ function showSession(isAuthenticated) {
   byId('queue-message').textContent = '';
   byId('pagination').hidden = true;
   setMessage('dashboard-error');
+  byId('dashboard-message').textContent = '';
   selectSubmission(null);
 }
 
@@ -237,7 +241,7 @@ function selectSubmission(entry) {
   byId('unsaved').hidden = !drafts.has(entry.receipt);
 
   const conflicts = draft.updatedAt !== entry.updatedAt;
-  byId('review-fields').disabled = saving || conflicts;
+  byId('review-fields').disabled = mutating || conflicts;
   if (conflicts) {
     setMessage('review-error', 'Another grader changed this entry. Load the saved version to discard your draft and continue.');
     byId('load-latest').hidden = false;
@@ -263,9 +267,17 @@ function captureDraft() {
   setMessage('review-error');
 }
 
+function setMutating(busy) {
+  mutating = busy;
+  byId('signout').disabled = busy;
+  byId('delete-submission').disabled = busy;
+  const draft = selected && drafts.get(selected.receipt);
+  byId('review-fields').disabled = busy || Boolean(draft && draft.updatedAt !== selected.updatedAt);
+}
+
 async function saveReview(event) {
   event.preventDefault();
-  if (!selected || saving) return;
+  if (!selected || mutating || deleteDialog.open || byId('signout').disabled) return;
   const entry = selected;
   const draft = drafts.get(entry.receipt) || draftFor(entry);
   const publish = event.submitter === byId('publish-score');
@@ -279,9 +291,7 @@ async function saveReview(event) {
   let status = score === null ? 'in_review' : 'scored';
   if (publish) status = 'published';
 
-  saving = true;
-  byId('review-fields').disabled = true;
-  byId('signout').disabled = true;
+  setMutating(true);
   setMessage('review-error');
   setMessage('review-message');
 
@@ -315,9 +325,69 @@ async function saveReview(event) {
       reportError(error, selected?.receipt === entry.receipt ? 'review-error' : 'dashboard-error');
     }
   } finally {
-    saving = false;
-    byId('signout').disabled = false;
-    byId('review-fields').disabled = Boolean(selected && drafts.has(selected.receipt) && drafts.get(selected.receipt).updatedAt !== selected.updatedAt);
+    setMutating(false);
+  }
+}
+
+function openDeleteDialog() {
+  if (!selected || mutating || deleteDialog.open || byId('signout').disabled) return;
+  clearTimeout(searchTimer);
+  deleteTarget = selected;
+  byId('delete-name').textContent = deleteTarget.name;
+  byId('dashboard-message').textContent = '';
+  byId('confirm-delete').disabled = false;
+  setMessage('delete-error');
+  deleteDialog.showModal();
+  byId('cancel-delete').focus();
+}
+
+function refreshAfterDelete(receipt) {
+  if (selected?.receipt === receipt) selectSubmission(null);
+  records = records.filter((entry) => entry.receipt !== receipt);
+  renderQueue();
+  void loadSubmissions();
+}
+
+async function deleteSubmission(event) {
+  event.preventDefault();
+  const confirm = byId('confirm-delete');
+  const cancel = byId('cancel-delete');
+  if (!deleteTarget || !deleteDialog.open || mutating || confirm.disabled) return;
+  const { receipt, updatedAt, name } = deleteTarget;
+  let retry = true;
+  setMutating(true);
+  confirm.disabled = true;
+  cancel.disabled = true;
+  confirm.textContent = 'Deleting…';
+  setMessage('delete-error');
+
+  try {
+    const result = await api(`/api/admin/submissions/${encodeURIComponent(receipt)}`, {
+      method: 'DELETE',
+      body: { updatedAt },
+    });
+    if (result.deleted !== true) throw new Error('The portal could not confirm the deletion.');
+    drafts.delete(receipt);
+    refreshAfterDelete(receipt);
+    deleteDialog.close();
+    byId('dashboard-message').textContent = `Submission deleted for ${name}.`;
+  } catch (error) {
+    if (error.status === 409 || error.status === 404) {
+      retry = false;
+      const message = error.status === 409
+        ? 'This submission changed. Cancel and select it again from the queue to review the latest version.'
+        : 'The portal could not find this submission. Cancel to return to the refreshed queue.';
+      setMessage('delete-error', message);
+      refreshAfterDelete(receipt);
+    } else {
+      reportError(error, 'delete-error');
+    }
+  } finally {
+    setMutating(false);
+    confirm.textContent = 'Delete submission';
+    confirm.disabled = !retry;
+    cancel.disabled = false;
+    if (deleteDialog.open) (retry ? confirm : cancel).focus();
   }
 }
 
@@ -368,6 +438,7 @@ byId('login-form').addEventListener('submit', async (event) => {
 });
 
 byId('signout').addEventListener('click', async () => {
+  if (mutating || deleteDialog.open) return;
   byId('signout').disabled = true;
   try {
     await api('/api/admin/logout', { method: 'POST' });
@@ -395,6 +466,20 @@ byId('previous-page').addEventListener('click', () => changePage(-pageSize));
 byId('next-page').addEventListener('click', () => changePage(pageSize));
 byId('review-form').addEventListener('input', captureDraft);
 byId('review-form').addEventListener('submit', saveReview);
+byId('delete-submission').addEventListener('click', openDeleteDialog);
+byId('cancel-delete').addEventListener('click', () => {
+  if (!mutating) deleteDialog.close();
+});
+byId('delete-form').addEventListener('submit', deleteSubmission);
+deleteDialog.addEventListener('cancel', (event) => {
+  if (mutating) event.preventDefault();
+});
+deleteDialog.addEventListener('close', () => {
+  if (deleteDialog.open) return;
+  deleteTarget = null;
+  byId('delete-name').textContent = '';
+  if (authenticated) byId(selected ? 'delete-submission' : 'search').focus();
+});
 byId('load-latest').addEventListener('click', () => {
   drafts.delete(selected.receipt);
   selectSubmission(selected);

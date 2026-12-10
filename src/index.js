@@ -6,6 +6,7 @@ const UPLOAD_PART_BYTES = 8 * 1024 * 1024;
 const UPLOAD_TTL_MS = 2 * 60 * 60 * 1000;
 const UPLOAD_GRACE_MS = 15 * 60 * 1000;
 const CLEANUP_BATCH_SIZE = 4;
+const FILE_DELETION_BATCH_SIZE = 10;
 const UPLOAD_EXPIRED = "This upload session expired. Start a new submission.";
 const SESSION_SECONDS = 8 * 60 * 60;
 const MAX_PAGE_SIZE = 100;
@@ -45,9 +46,9 @@ function requireSameOrigin(request, url) {
   }
 }
 
-function requireMethod(request, method) {
-  if (request.method !== method) {
-    throw new ApiError(405, "Method not allowed.", { Allow: method });
+function requireMethod(request, ...methods) {
+  if (!methods.includes(request.method)) {
+    throw new ApiError(405, "Method not allowed.", { Allow: methods.join(", ") });
   }
 }
 
@@ -686,6 +687,58 @@ async function updateSubmission(request, database, rawReceipt) {
   return json({ submission: serializeSubmission(updated, files.get(receipt)) });
 }
 
+async function cleanupDeletedFiles(env, keys) {
+  try {
+    if (!keys) {
+      const { results } = await env.DB.prepare(`
+        SELECT object_key FROM pending_file_deletions ORDER BY object_key LIMIT ?
+      `).bind(FILE_DELETION_BATCH_SIZE).all();
+      keys = results.map(({ object_key }) => object_key);
+    }
+    if (!keys.length) return;
+
+    // Retain the queue entries until storage confirms deletion. Repeating the R2 delete is safe.
+    await env.FILES.delete(keys);
+    const placeholders = keys.map(() => "?").join(", ");
+    await env.DB.prepare(`DELETE FROM pending_file_deletions WHERE object_key IN (${placeholders})`)
+      .bind(...keys).run();
+  } catch {
+    console.error("Could not clean up deleted submission files.");
+  }
+}
+
+async function deleteSubmission(request, env, context, rawReceipt) {
+  const receipt = validId(rawReceipt, "Submission not found.");
+  const { updatedAt } = await readJson(request, 4096);
+  const revision = typeof updatedAt === "string" ? Date.parse(updatedAt) : NaN;
+  if (!Number.isFinite(revision) || new Date(revision).toISOString() !== updatedAt) {
+    throw new ApiError(400, "A valid submission revision is required.");
+  }
+
+  const [queued, , , remaining] = await env.DB.batch([
+    env.DB.prepare(`
+      INSERT INTO pending_file_deletions (object_key)
+      SELECT f.object_key FROM submission_files AS f
+      JOIN submissions AS s ON s.receipt = f.receipt
+      WHERE s.receipt = ? AND s.updated_at = ?
+      ON CONFLICT(object_key) DO NOTHING
+      RETURNING object_key
+    `).bind(receipt, updatedAt),
+    env.DB.prepare(`
+      DELETE FROM submission_files WHERE receipt = ?
+      AND EXISTS (SELECT 1 FROM submissions WHERE receipt = ? AND updated_at = ?)
+    `).bind(receipt, receipt, updatedAt),
+    env.DB.prepare("DELETE FROM submissions WHERE receipt = ? AND updated_at = ?").bind(receipt, updatedAt),
+    env.DB.prepare("SELECT receipt FROM submissions WHERE receipt = ?").bind(receipt),
+  ]);
+  if (remaining.results.length) throw new ApiError(409, "This submission changed. Refresh it before deleting.");
+
+  if (queued.results.length) {
+    context.waitUntil(cleanupDeletedFiles(env, queued.results.map(({ object_key }) => object_key)));
+  }
+  return json({ deleted: true });
+}
+
 function attachmentHeader(name) {
   const ascii = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
   const encoded = encodeURIComponent(name).replace(/['()*]/g, (character) =>
@@ -764,7 +817,7 @@ async function exportSubmissions(database) {
   });
 }
 
-async function routeAdmin(request, url, env) {
+async function routeAdmin(request, url, env, context) {
   const { pathname } = url;
   if (pathname === "/api/admin/login") {
     requireMethod(request, "POST");
@@ -792,7 +845,8 @@ async function routeAdmin(request, url, env) {
   }
   const review = /^\/api\/admin\/submissions\/([^/]+)$/.exec(pathname);
   if (review) {
-    requireMethod(request, "PATCH");
+    requireMethod(request, "PATCH", "DELETE");
+    if (request.method === "DELETE") return deleteSubmission(request, env, context, review[1]);
     return updateSubmission(request, env.DB, review[1]);
   }
   const file = /^\/api\/admin\/files\/([^/]+)$/.exec(pathname);
@@ -803,7 +857,7 @@ async function routeAdmin(request, url, env) {
   throw new ApiError(404, "This endpoint does not exist.");
 }
 
-async function routeApi(request, url, env) {
+async function routeApi(request, url, env, context) {
   if (url.protocol !== "https:" && !isLocal(url)) throw new ApiError(403, "Use HTTPS to access the submission site.");
   if (!["GET", "HEAD"].includes(request.method)) requireSameOrigin(request, url);
 
@@ -830,7 +884,7 @@ async function routeApi(request, url, env) {
     requireMethod(request, "PUT");
     return putUploadPart(request, env, part[1], part[2], part[3]);
   }
-  if (pathname === "/api/admin" || pathname.startsWith("/api/admin/")) return routeAdmin(request, url, env);
+  if (pathname === "/api/admin" || pathname.startsWith("/api/admin/")) return routeAdmin(request, url, env, context);
   const receipt = /^\/api\/submissions\/([^/]+)$/.exec(pathname);
   if (receipt) {
     requireMethod(request, "GET");
@@ -842,13 +896,14 @@ async function routeApi(request, url, env) {
 export default {
   scheduled(_controller, env, context) {
     context.waitUntil(cleanupExpiredUploads(env));
+    context.waitUntil(cleanupDeletedFiles(env));
   },
-  async fetch(request, env) {
+  async fetch(request, env, context) {
     const url = new URL(request.url);
     if (url.pathname !== "/api" && !url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
 
     try {
-      return await routeApi(request, url, env);
+      return await routeApi(request, url, env, context);
     } catch (error) {
       if (error instanceof ApiError) return json({ error: error.message }, error.status, error.headers);
       console.error("WAS API request failed.", error?.name);

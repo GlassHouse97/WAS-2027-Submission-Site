@@ -56,6 +56,7 @@ Future pushes to `main` trigger Workers Builds. Run `npm run db:remote` when a r
 
 - Contestants enter their name, email, event code, and an optional team name and note. They can attach up to five files totaling 125 MiB (131,072,000 bytes). A single file can use the full allowance. The browser sends the files in parts to the existing private R2 bucket and shows progress. The receipt appears after all files and the entry are saved. Contestants should copy and retain it to check status and see their score.
 - Reviewers sign in at `/admin/`, search the roster, and download original files. They can record an in-review status or save a draft score, participant feedback, and internal review notes. When ready, they publish the score and participant feedback for the corresponding receipt.
+- To clean up a test entry, open it in the review queue and choose **Delete submission**. Confirm the selected entry to remove its record, score, and uploaded files. Its receipt stops working after deletion.
 - **Export CSV** in the dashboard downloads the complete roster, including draft scores and internal notes, for staff use. The Cloudflare D1 dashboard can also query `submissions` and `submission_files`. Original files are stored in the private R2 bucket and are downloadable through the authenticated dashboard.
 
 The portal uses receipt codes for status checks. It does not email receipts or scoring updates. The staff passphrase is shared across reviewers, with sessions expiring after eight hours. Rotating `ADMIN_PASSWORD` invalidates existing staff sessions.

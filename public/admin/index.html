@@ -54,6 +54,7 @@
         <a class="button admin-export" href="/api/admin/export.csv">Export CSV</a>
       </div>
       <p id="dashboard-error" class="admin-error admin-dashboard-error" role="alert" hidden></p>
+      <p id="dashboard-message" class="admin-dashboard-message" role="status"></p>
       <div class="admin-workspace">
         <section class="admin-card admin-queue" aria-labelledby="queue-heading">
           <div class="admin-queue-controls">
@@ -144,11 +145,24 @@
               <p id="review-error" class="admin-error" role="alert" hidden></p>
               <button class="admin-text-button" id="load-latest" type="button" hidden>Load saved version</button>
             </form>
+            <div class="admin-delete-controls">
+              <button class="button admin-delete-trigger" id="delete-submission" type="button" aria-haspopup="dialog">Delete submission</button>
+            </div>
           </div>
         </section>
       </div>
     </section>
   </main>
+
+  <dialog class="admin-card admin-delete-dialog" id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-description">
+    <h2 id="delete-title">Delete submission?</h2>
+    <p id="delete-description">This permanently deletes the submission record and uploaded files for <strong id="delete-name"></strong>. The contestant’s receipt code will stop working.</p>
+    <p id="delete-error" class="admin-error" role="alert" hidden></p>
+    <form class="admin-delete-actions" id="delete-form" method="dialog">
+      <button class="button button-secondary" id="cancel-delete" type="button" autofocus>Cancel</button>
+      <button class="button admin-button-danger" id="confirm-delete" type="submit">Delete submission</button>
+    </form>
+  </dialog>
 
   <footer class="site-footer admin-footer">
     <div class="admin-shell">WAS 2027 Data Snowdown</div>

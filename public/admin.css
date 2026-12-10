@@ -183,7 +183,18 @@
 .admin-error { color: var(--red); background: #fdf0ed; }
 .admin-dashboard-error { margin: 0 0 1rem; }
 .admin-review-message { color: var(--action); background: var(--accent-soft); }
+.admin-dashboard-message:not(:empty) { margin: 0 0 1rem; padding: .7rem .85rem; border-radius: .5rem; color: var(--action); background: var(--accent-soft); overflow-wrap: anywhere; }
 .admin-form .admin-text-button { justify-self: start; }
+.admin-delete-controls { margin-top: 1.3rem; padding-top: 1.15rem; border-top: 1px solid var(--line); }
+.admin-delete-trigger { color: var(--red); border-color: var(--red); background: var(--paper); }
+.admin-delete-trigger:hover { background: #fdf0ed; }
+.admin-delete-dialog { width: min(100% - 2rem, 29rem); margin: auto; padding: clamp(1rem, 4vw, 1.75rem); color: var(--ink); }
+.admin-delete-dialog::backdrop { background: #1c2b4a99; }
+.admin-delete-dialog h2 { font-family: var(--font-heading); font-size: 1.45rem; }
+.admin-delete-dialog p { margin-top: .65rem; overflow-wrap: anywhere; }
+.admin-delete-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .65rem; margin-top: 1.25rem; }
+.admin-button-danger { color: var(--paper); background: var(--red); }
+.admin-button-danger:hover { filter: brightness(.85); }
 .admin-footer { padding-block: 1.25rem; }
 
 @media (max-width: 47rem) {
