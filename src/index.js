@@ -23,10 +23,11 @@ const API_HEADERS = {
 };
 
 class ApiError extends Error {
-  constructor(status, message, headers = {}) {
+  constructor(status, message, headers = {}, reason) {
     super(message);
     this.status = status;
     this.headers = headers;
+    this.reason = reason;
   }
 }
 
@@ -82,8 +83,11 @@ async function uploadSchemaAvailable(database) {
 
 async function publicConfig(env) {
   const settings = config(env);
-  const submissionsOpen = settings.submissionsOpen
-    && eventCodeStatus(await readManagedEventCode(env.DB), env).source !== "none";
+  const submissionsOpen = settings.submissionsOpen && Boolean(await env.DB.prepare(`
+    SELECT 1 FROM submission_events
+    WHERE active = 1 AND (code_digest IS NOT NULL OR (id = 1 AND ? = 1))
+    LIMIT 1
+  `).bind(Number(Boolean(env.SUBMISSION_CODE))).first());
   const multipartUploads = submissionsOpen && await uploadSchemaAvailable(env.DB);
   return {
     ...settings,
@@ -171,46 +175,34 @@ function equalDigests(left, right) {
   return mismatch === 0;
 }
 
-function missingEventCodeTable(error) {
-  return /\bno such table:\s*(?:main\.)?event_submission_code\b/i.test(error?.message);
-}
-
-async function readManagedEventCode(database) {
-  try {
-    // The direct D1 binding reads the primary, so a completed rotation takes effect for subsequent requests.
-    return await database.prepare("SELECT salt, digest, revision FROM event_submission_code WHERE id = 1").first();
-  } catch (error) {
-    if (missingEventCodeTable(error)) return null;
-    throw error;
-  }
-}
-
-function eventCodeStatus(managed, env) {
-  if (managed) return { source: "managed", revision: managed.revision };
-  return { source: env.SUBMISSION_CODE ? "legacy" : "none", revision: null };
-}
-
-async function digestEventCode(code, salt) {
+async function eventCodeDigest(database, code) {
+  const settings = await database.prepare("SELECT salt FROM submission_event_settings WHERE id = 1").first();
+  if (!settings) throw new Error("Submission event settings are missing.");
+  const { salt } = settings;
   const bytes = encoder.encode(JSON.stringify(["was-event-code-v1", salt, code]));
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return toBase64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
 }
 
-async function requireEventCode(value, env) {
-  const managed = await readManagedEventCode(env.DB);
-  if (!managed && !env.SUBMISSION_CODE) throw new ApiError(403, "Submissions are currently closed.");
+async function matchesLegacyCode(code, env) {
+  return Boolean(env.SUBMISSION_CODE) && await equalSecrets(code, env.SUBMISSION_CODE);
+}
 
+async function findSubmissionEvent(value, env) {
   const code = typeof value === "string" ? value.trim() : "";
   if (code && code.length <= 256) {
-    const matches = managed
-      ? equalDigests(await digestEventCode(code, managed.salt), fromBase64Url(managed.digest))
-      : await equalSecrets(code, env.SUBMISSION_CODE);
-    if (matches) return;
+    const [digest, legacy] = await Promise.all([eventCodeDigest(env.DB, code), matchesLegacyCode(code, env)]);
+    // A direct primary query resolves the active event at the time the application admits an upload.
+    const { results } = await env.DB.prepare(`
+      SELECT id FROM submission_events
+      WHERE active = 1 AND (code_digest = ? OR (id = 1 AND code_digest IS NULL AND ? = 1))
+      LIMIT 2
+    `).bind(digest, Number(legacy)).all();
+    if (results.length === 1) return results[0].id;
   }
   throw new ApiError(403, "Check your submission code and try again.");
 }
 
-async function updateEventCode(request, env) {
-  const { code: value, revision } = await readJson(request, 4096);
+async function checkEventCode(value, env) {
   const code = typeof value === "string" ? value.trim() : "";
   if (code.length < 12 || code.length > 256) {
     throw new ApiError(400, "Enter an event code between 12 and 256 characters.");
@@ -221,34 +213,101 @@ async function updateEventCode(request, env) {
   if (await equalSecrets(code, env.ADMIN_PASSWORD.trim())) {
     throw new ApiError(400, "Choose an event code that is different from the staff passphrase.");
   }
-  if (revision !== null && (!Number.isSafeInteger(revision) || revision < 1)) {
-    throw new ApiError(400, "A valid event code revision is required.");
-  }
+  const [digest, legacy] = await Promise.all([eventCodeDigest(env.DB, code), matchesLegacyCode(code, env)]);
+  return { digest, legacy: Number(legacy) };
+}
 
-  const salt = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
-  const digest = toBase64Url(await digestEventCode(code, salt));
-  let saved;
+function serializeEvent(row, env) {
+  return {
+    id: row.id,
+    name: row.name,
+    active: Boolean(row.active),
+    hasCode: row.code_digest !== null || (row.id === 1 && Boolean(env.SUBMISSION_CODE)),
+    revision: row.revision,
+  };
+}
+
+function eventConflict(reason) {
+  const messages = {
+    duplicate_name: "That event name is already in use.",
+    duplicate_code: "That submission code is already assigned to an event.",
+    stale_revision: "This event changed. Refresh its settings before saving.",
+  };
+  return new ApiError(409, messages[reason], {}, reason);
+}
+
+async function writeEvent(statement) {
   try {
-    saved = revision === null
-      ? await env.DB.prepare(`
-        INSERT INTO event_submission_code (id, salt, digest, revision)
-        VALUES (1, ?, ?, 1)
-        ON CONFLICT(id) DO NOTHING
-        RETURNING revision
-      `).bind(salt, digest).first()
-      : await env.DB.prepare(`
-        UPDATE event_submission_code SET salt = ?, digest = ?, revision = revision + 1
-        WHERE id = 1 AND revision = ?
-        RETURNING revision
-      `).bind(salt, digest, revision).first();
+    return await statement.first();
   } catch (error) {
-    if (missingEventCodeTable(error)) {
-      throw new ApiError(503, "Event code storage needs to be set up before saving a code.");
+    if (/UNIQUE constraint failed:\s*submission_events\.name\b/i.test(error?.message)) {
+      throw eventConflict("duplicate_name");
+    }
+    if (/UNIQUE constraint failed:\s*submission_events\.code_digest\b/i.test(error?.message)) {
+      throw eventConflict("duplicate_code");
     }
     throw error;
   }
-  if (!saved) throw new ApiError(409, "The event code changed. Refresh its status before saving.");
-  return json(eventCodeStatus(saved, env));
+}
+
+function checkEventName(value) {
+  const name = checkText(value, "event name", 120, true);
+  if (/[\x00-\x1f\x7f]/.test(name)) {
+    throw new ApiError(400, "Use an event name without line breaks or other control characters.");
+  }
+  return name.normalize("NFC");
+}
+
+function validEventId(value) {
+  const id = Number(value);
+  if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(id)) throw new ApiError(404, "Event not found.");
+  return id;
+}
+
+async function listEvents(env) {
+  const { results } = await env.DB.prepare(`
+    SELECT id, name, active, code_digest, revision FROM submission_events ORDER BY id
+  `).all();
+  return json({ events: results.map((event) => serializeEvent(event, env)) });
+}
+
+async function createEvent(request, env) {
+  const body = await readJson(request, 4096);
+  const name = checkEventName(body.name);
+  const { digest, legacy } = await checkEventCode(body.code, env);
+  // Reserve the fallback even while the default event is paused.
+  const created = await writeEvent(env.DB.prepare(`
+    INSERT INTO submission_events (name, code_digest)
+    SELECT ?, ?
+    WHERE ? = 0 OR NOT EXISTS (SELECT 1 FROM submission_events WHERE id = 1 AND code_digest IS NULL)
+    RETURNING id, name, active, code_digest, revision
+  `).bind(name, digest, legacy));
+  if (!created) throw eventConflict("duplicate_code");
+  return json({ event: serializeEvent(created, env) }, 201);
+}
+
+async function updateEvent(request, env, rawId) {
+  const id = validEventId(rawId);
+  const body = await readJson(request, 4096);
+  const name = checkEventName(body.name);
+  const { active, revision } = body;
+  if (typeof active !== "boolean") throw new ApiError(400, "Choose whether this event is accepting submissions.");
+  if (!Number.isSafeInteger(revision) || revision < 1) throw new ApiError(400, "A valid event revision is required.");
+  const { digest, legacy } = Object.hasOwn(body, "code")
+    ? await checkEventCode(body.code, env)
+    : { digest: null, legacy: 0 };
+  const updated = await writeEvent(env.DB.prepare(`
+    UPDATE submission_events
+    SET name = ?, active = ?, code_digest = COALESCE(?, code_digest), revision = revision + 1
+    WHERE id = ? AND revision = ?
+    AND (? = 0 OR id = 1 OR NOT EXISTS (SELECT 1 FROM submission_events WHERE id = 1 AND code_digest IS NULL))
+    RETURNING id, name, active, code_digest, revision
+  `).bind(name, Number(active), digest, id, revision, legacy));
+  if (updated) return json({ event: serializeEvent(updated, env) });
+
+  const current = await env.DB.prepare("SELECT revision FROM submission_events WHERE id = ?").bind(id).first();
+  if (!current) throw new ApiError(404, "Event not found.");
+  throw eventConflict(current.revision === revision ? "duplicate_code" : "stale_revision");
 }
 
 function checkFiles(files, maxBytes) {
@@ -271,13 +330,13 @@ function checkFiles(files, maxBytes) {
 }
 
 async function checkDetails(details, env) {
-  await requireEventCode(details.code, env);
+  const eventId = await findSubmissionEvent(details.code, env);
   const name = checkText(details.name ?? "", "name", 120, true);
   const email = checkText(details.email ?? "", "email address", 254, true);
   if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)) throw new ApiError(400, "Enter a valid email address.");
   const team = checkText(details.team ?? "", "team name", 120);
   const notes = checkText(details.notes ?? "", "submission notes", 2000);
-  return { name, email, team, notes };
+  return { name, email, team, notes, eventId };
 }
 
 function attachmentKey(receipt, id) {
@@ -296,9 +355,9 @@ async function saveSubmission(database, receipt, details, files, sessionPayload)
   const values = sessionPayload === undefined ? [] : [receipt, sessionPayload, Date.now()];
   const statements = [
     database.prepare(`
-      INSERT INTO submissions (receipt, name, email, team, notes, submitted_at, updated_at, max_score)
-      SELECT ?, ?, ?, ?, ?, ?, ?, ? ${guard}
-    `).bind(receipt, details.name, details.email, details.team, details.notes, now, now, details.maxScore, ...values),
+      INSERT INTO submissions (receipt, name, email, team, notes, submitted_at, updated_at, max_score, event_id)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? ${guard}
+    `).bind(receipt, details.name, details.email, details.team, details.notes, now, now, details.maxScore, details.eventId ?? null, ...values),
     ...files.map(({ id, name, size }, position) => database.prepare(`
       INSERT INTO submission_files (id, receipt, position, name, size, object_key)
       SELECT ?, ?, ?, ?, ?, ? ${guard}
@@ -675,6 +734,8 @@ function serializeSubmission(row, files) {
     feedback: row.feedback,
     reviewNotes: row.review_notes,
     updatedAt: row.updated_at,
+    eventId: row.event_id,
+    eventName: row.event_name,
     files: files.map(({ id, name, size }) => ({ id, name, size })),
   };
 }
@@ -706,27 +767,40 @@ async function listSubmissions(url, database) {
   const limit = pageNumber(params, "limit", MAX_PAGE_SIZE, 1, MAX_PAGE_SIZE);
   const offset = pageNumber(params, "offset", 0, 0, Number.MAX_SAFE_INTEGER);
   const status = params.get("status");
+  const event = params.get("event");
   const search = checkText(params.get("q") ?? "", "search term", 180);
   const conditions = [];
   const bindings = [];
 
   if (status) {
     if (!STATUSES.has(status)) throw new ApiError(400, "The requested status is invalid.");
-    conditions.push("status = ?");
+    conditions.push("s.status = ?");
     bindings.push(status);
+  }
+  if (event === "unassigned") {
+    conditions.push("s.event_id IS NULL");
+  } else if (event !== null) {
+    const eventId = Number(event);
+    if (!/^[1-9]\d*$/.test(event) || !Number.isSafeInteger(eventId)) {
+      throw new ApiError(400, "The requested event is invalid.");
+    }
+    conditions.push("s.event_id = ?");
+    bindings.push(eventId);
   }
   if (search) {
     const pattern = `%${search.replace(/[\\%_]/g, "\\$&")}%`;
-    conditions.push("(name LIKE ? ESCAPE '\\' OR email LIKE ? ESCAPE '\\' OR team LIKE ? ESCAPE '\\' OR receipt LIKE ? ESCAPE '\\')");
+    conditions.push("(s.name LIKE ? ESCAPE '\\' OR s.email LIKE ? ESCAPE '\\' OR s.team LIKE ? ESCAPE '\\' OR s.receipt LIKE ? ESCAPE '\\')");
     bindings.push(pattern, pattern, pattern, pattern);
   }
 
   const filter = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
   const [{ results }, count] = await database.batch([
     database.prepare(`
-      SELECT * FROM submissions ${filter} ORDER BY submitted_at DESC, receipt DESC LIMIT ? OFFSET ?
+      SELECT s.*, e.name AS event_name FROM submissions AS s
+      LEFT JOIN submission_events AS e ON e.id = s.event_id
+      ${filter} ORDER BY s.submitted_at DESC, s.receipt DESC LIMIT ? OFFSET ?
     `).bind(...bindings, limit, offset),
-    database.prepare(`SELECT COUNT(*) AS total FROM submissions ${filter}`).bind(...bindings),
+    database.prepare(`SELECT COUNT(*) AS total FROM submissions AS s ${filter}`).bind(...bindings),
   ]);
   const files = await filesFor(database, results);
   const total = count.results[0].total;
@@ -765,7 +839,7 @@ async function updateSubmission(request, database, rawReceipt) {
   const updated = await database.prepare(`
     UPDATE submissions SET status = ?, score = ?, feedback = ?, review_notes = ?, updated_at = ?
     WHERE receipt = ? AND updated_at = ?
-    RETURNING *
+    RETURNING *, (SELECT name FROM submission_events WHERE id = submissions.event_id) AS event_name
   `).bind(status, score, feedback, reviewNotes, updatedAt, receipt, body.updatedAt).first();
   if (!updated) throw new ApiError(409, conflict);
   const files = await filesFor(database, [updated]);
@@ -858,11 +932,12 @@ function csvRow(values) {
 }
 
 async function exportPage(database, cursor) {
-  const filter = cursor ? "WHERE (submitted_at, receipt) < (?, ?)" : "";
+  const filter = cursor ? "WHERE (s.submitted_at, s.receipt) < (?, ?)" : "";
   const bindings = cursor ? [cursor.submitted_at, cursor.receipt] : [];
   const { results } = await database.prepare(`
-    SELECT * FROM submissions ${filter}
-    ORDER BY submitted_at DESC, receipt DESC LIMIT ?
+    SELECT s.*, e.name AS event_name FROM submissions AS s
+    LEFT JOIN submission_events AS e ON e.id = s.event_id
+    ${filter} ORDER BY s.submitted_at DESC, s.receipt DESC LIMIT ?
   `).bind(...bindings, MAX_PAGE_SIZE).all();
   const files = await filesFor(database, results);
   return {
@@ -870,7 +945,7 @@ async function exportPage(database, cursor) {
     csv: results.map((row) => csvRow([
       row.receipt, row.name, row.email, row.team, row.submitted_at, row.status,
       row.score, row.max_score, row.feedback, row.review_notes, row.notes,
-      files.get(row.receipt).map(({ name }) => name).join(" | "), row.updated_at,
+      files.get(row.receipt).map(({ name }) => name).join(" | "), row.updated_at, row.event_name,
     ])).join(""),
   };
 }
@@ -878,7 +953,7 @@ async function exportPage(database, cursor) {
 async function exportSubmissions(database) {
   const header = csvRow([
     "Receipt", "Name", "Email", "Team", "Submitted at (UTC)", "Status", "Score", "Maximum score",
-    "Contestant feedback", "Internal review notes", "Contestant notes", "Attachments", "Updated at (UTC)",
+    "Contestant feedback", "Internal review notes", "Contestant notes", "Attachments", "Updated at (UTC)", "Event",
   ]);
   let page = await exportPage(database);
   const stream = new ReadableStream({
@@ -920,10 +995,15 @@ async function routeAdmin(request, url, env, context) {
   }
   if (!authenticated) throw new ApiError(401, "Sign in to continue.");
 
-  if (pathname === "/api/admin/event-code") {
-    requireMethod(request, "GET", "PUT");
-    if (request.method === "PUT") return updateEventCode(request, env);
-    return json(eventCodeStatus(await readManagedEventCode(env.DB), env));
+  if (pathname === "/api/admin/events") {
+    requireMethod(request, "GET", "POST");
+    if (request.method === "POST") return createEvent(request, env);
+    return listEvents(env);
+  }
+  const event = /^\/api\/admin\/events\/([^/]+)$/.exec(pathname);
+  if (event) {
+    requireMethod(request, "PATCH");
+    return updateEvent(request, env, event[1]);
   }
   if (pathname === "/api/admin/submissions") {
     requireMethod(request, "GET");
@@ -995,7 +1075,10 @@ export default {
     try {
       return await routeApi(request, url, env, context);
     } catch (error) {
-      if (error instanceof ApiError) return json({ error: error.message }, error.status, error.headers);
+      if (error instanceof ApiError) {
+        const details = error.reason ? { reason: error.reason } : {};
+        return json({ error: error.message, ...details }, error.status, error.headers);
+      }
       console.error("WAS API request failed.", error?.name);
       return json({ error: "The server could not complete this request. Try again shortly." }, 500);
     }

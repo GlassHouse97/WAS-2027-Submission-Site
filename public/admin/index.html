@@ -55,26 +55,41 @@
       </div>
       <p id="dashboard-error" class="admin-error admin-dashboard-error" role="alert" hidden></p>
       <p id="dashboard-message" class="admin-dashboard-message" role="status"></p>
-      <details class="admin-card admin-code-settings" id="event-code-settings">
-        <summary>Event submission code</summary>
-        <div class="admin-code-content">
-          <p id="event-code-status" class="admin-code-status" role="status"></p>
-          <form id="event-code-form" class="admin-form admin-code-form" method="post">
-            <fieldset class="admin-code-fields" id="event-code-fields">
-              <label for="event-code-value">New event submission code</label>
-              <div class="passcode-input">
-                <input class="input" type="password" id="event-code-value" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="event-code-help" required>
-                <button class="passcode-toggle" type="button" aria-controls="event-code-value" aria-label="Show event submission code" data-passcode-toggle="event submission code" title="Show event submission code" hidden><span class="passcode-eye" aria-hidden="true"></span></button>
-              </div>
-              <p class="admin-field-help" id="event-code-help">Use 12 to 256 characters. Codes are case-sensitive and spaces at the ends are trimmed. Copy the new code before saving. You can only view it while entering it.</p>
-            </fieldset>
-            <p>Saving replaces the old code for new entries when submissions are open.</p>
-            <p id="event-code-error" class="admin-error" role="alert" hidden></p>
-            <p id="event-code-message" class="admin-review-message" role="status" hidden></p>
-            <div class="admin-review-actions">
-              <button class="button button-primary" id="save-event-code" type="submit" disabled>Save event code</button>
-              <button class="admin-text-button" id="refresh-event-code-status" type="button">Refresh code status</button>
+      <details class="admin-card admin-event-settings" id="event-settings">
+        <summary>Manage events</summary>
+        <div class="admin-event-content">
+          <section aria-labelledby="events-heading">
+            <div class="admin-queue-heading">
+              <h3 id="events-heading">Events</h3>
+              <button class="admin-text-button" id="refresh-events" type="button">Refresh events</button>
             </div>
+            <p id="events-status" class="admin-event-status" role="status"></p>
+            <p id="events-error" class="admin-error" role="alert" hidden></p>
+            <ul class="admin-rows admin-event-list" id="event-list" aria-label="Events"></ul>
+            <button class="button button-secondary" id="new-event" type="button" hidden>New event</button>
+          </section>
+          <form id="event-form" class="admin-form admin-event-form" method="post" aria-labelledby="event-editor-heading">
+            <h3 id="event-editor-heading">Create event</h3>
+            <fieldset class="admin-event-fields" id="event-fields">
+              <div>
+                <label for="event-name">Event name</label>
+                <input class="input" id="event-name" maxlength="120" required>
+              </div>
+              <div>
+                <label for="event-code-value">Submission code</label>
+                <div class="passcode-input">
+                  <input class="input" type="password" id="event-code-value" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="event-code-help event-code-keep" required>
+                  <button class="passcode-toggle" type="button" aria-controls="event-code-value" aria-label="Show event submission code" data-passcode-toggle="event submission code" title="Show event submission code" hidden><span class="passcode-eye" aria-hidden="true"></span></button>
+                </div>
+                <p class="admin-field-help" id="event-code-help">Use 12 to 256 characters. Codes are case-sensitive, and spaces at the ends are trimmed. Copy the code before saving so you can share it with entrants.</p>
+                <p class="admin-field-help" id="event-code-keep" hidden></p>
+              </div>
+              <label class="admin-event-active" for="event-active" id="event-active-control" hidden><input id="event-active" type="checkbox"> Accept new submissions for this event</label>
+            </fieldset>
+            <p class="admin-field-help" id="event-start-help">New events start active.</p>
+            <p id="event-error" class="admin-error" role="alert" hidden></p>
+            <p id="event-message" class="admin-review-message" role="status" hidden></p>
+            <button class="button button-primary" id="save-event" type="submit" disabled>Create event</button>
           </form>
         </div>
       </details>
@@ -98,6 +113,13 @@
                   <option value="in_review">Grading in progress</option>
                   <option value="scored">Draft score saved</option>
                   <option value="published">Score visible to contestant</option>
+                </select>
+              </div>
+              <div>
+                <label for="event-filter">Event</label>
+                <select id="event-filter" class="input">
+                  <option value="">All events</option>
+                  <option value="unassigned">No event recorded</option>
                 </select>
               </div>
             </form>
@@ -126,6 +148,7 @@
             <dl class="admin-metadata">
               <div><dt>Email</dt><dd id="selected-email"></dd></div>
               <div><dt>Team</dt><dd id="selected-team"></dd></div>
+              <div><dt>Event</dt><dd id="selected-event"></dd></div>
               <div><dt>Submitted</dt><dd id="selected-date"></dd></div>
               <div><dt>Receipt</dt><dd class="admin-receipt" id="selected-receipt"></dd></div>
             </dl>

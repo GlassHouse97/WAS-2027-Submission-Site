@@ -21,13 +21,8 @@ const entryDate = new Intl.DateTimeFormat('en-US', {
 const pageSize = 12;
 const drafts = new Map();
 const deleteDialog = byId('delete-dialog');
-const eventCodeSettings = byId('event-code-settings');
-const eventCodeForm = byId('event-code-form');
-const eventCodeStatusLabels = {
-  managed: 'An event code set here is active.',
-  legacy: 'The previously configured event code is active.',
-  none: 'No event code is active.',
-};
+const eventSettings = byId('event-settings');
+const eventForm = byId('event-form');
 
 let authenticated = false;
 let records = [];
@@ -37,8 +32,10 @@ let rosterRequest;
 let searchTimer;
 let mutating = false;
 let deleteTarget = null;
-let eventCodeRequest = null;
-let eventCodeState = null;
+let eventsRequest = null;
+let events = null;
+let editedEvent = null;
+let eventEditorStale = false;
 
 async function api(path, { method = 'GET', body, signal } = {}) {
   const headers = { Accept: 'application/json' };
@@ -51,8 +48,9 @@ async function api(path, { method = 'GET', body, signal } = {}) {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const error = new Error(data.error || 'The request failed. Please try again.');
+    const error = new Error(data?.error || 'The request failed. Please try again.');
     error.status = response.status;
+    error.reason = data?.reason;
     throw error;
   }
   return data;
@@ -70,10 +68,13 @@ function showSession(isAuthenticated) {
   byId('login-panel').hidden = isAuthenticated;
   byId('dashboard').hidden = !isAuthenticated;
   byId('signout').hidden = !isAuthenticated;
-  if (isAuthenticated) return;
+  if (isAuthenticated) {
+    void loadEvents();
+    return;
+  }
 
   if (deleteDialog.open) deleteDialog.close();
-  clearEventCodeSettings();
+  clearEventSettings();
   rosterRequest?.abort();
   clearTimeout(searchTimer);
   records = [];
@@ -112,6 +113,11 @@ function showStatus(element, { status, feedback }) {
   element.textContent = statusLabels[status] || 'Unknown status';
 }
 
+function submissionEventName({ eventId, eventName }) {
+  if (eventName) return eventName;
+  return eventId == null ? 'No event recorded' : `Event ${eventId}`;
+}
+
 function renderQueue() {
   const rows = records.map((record) => {
     const item = document.createElement('li');
@@ -128,7 +134,7 @@ function renderQueue() {
     name.textContent = record.name;
     const meta = document.createElement('span');
     meta.className = 'admin-row-meta';
-    meta.textContent = [record.team, stamp(entryDate, record.submittedAt)].filter(Boolean).join(' · ');
+    meta.textContent = [submissionEventName(record), record.team, stamp(entryDate, record.submittedAt)].filter(Boolean).join(' · ');
     summary.append(name, meta);
 
     const status = document.createElement('span');
@@ -148,8 +154,10 @@ async function loadSubmissions() {
   const query = new URLSearchParams({ limit: pageSize, offset: pageOffset });
   const search = byId('search').value.trim();
   const status = byId('status-filter').value;
+  const event = byId('event-filter').value;
   if (search) query.set('q', search);
   if (status) query.set('status', status);
+  if (event) query.set('event', event);
 
   setMessage('dashboard-error');
   byId('queue-list').setAttribute('aria-busy', 'true');
@@ -167,7 +175,7 @@ async function loadSubmissions() {
     }
     records = result.submissions;
     const refreshed = records.find((entry) => entry.receipt === selected?.receipt);
-    if (refreshed && refreshed.updatedAt !== selected.updatedAt) {
+    if (refreshed && (refreshed.updatedAt !== selected.updatedAt || refreshed.eventName !== selected.eventName)) {
       selectSubmission(refreshed);
     }
     renderQueue();
@@ -175,7 +183,7 @@ async function loadSubmissions() {
       const last = pageOffset + records.length;
       byId('queue-message').textContent = `${pageOffset + 1}–${last} of ${result.total} ${result.total === 1 ? 'submission' : 'submissions'}`;
     } else {
-      byId('queue-message').textContent = search || status ? 'No submissions match these filters.' : 'No submissions yet.';
+      byId('queue-message').textContent = search || status || event ? 'No submissions match these filters.' : 'No submissions yet.';
     }
     byId('pagination').hidden = !pageOffset && !result.hasMore;
     byId('previous-page').disabled = pageOffset === 0;
@@ -224,7 +232,7 @@ function selectSubmission(entry) {
   setMessage('review-error');
   byId('load-latest').hidden = true;
   if (!entry) {
-    for (const id of ['selected-name', 'selected-status', 'selected-email', 'selected-team', 'selected-date', 'selected-receipt', 'selected-notes', 'maximum-score']) byId(id).textContent = '';
+    for (const id of ['selected-name', 'selected-status', 'selected-email', 'selected-team', 'selected-event', 'selected-date', 'selected-receipt', 'selected-notes', 'maximum-score']) byId(id).textContent = '';
     byId('selected-files').replaceChildren();
     byId('review-form').reset();
     return;
@@ -234,6 +242,7 @@ function selectSubmission(entry) {
   showStatus(byId('selected-status'), entry);
   byId('selected-email').textContent = entry.email;
   byId('selected-team').textContent = entry.team || '—';
+  byId('selected-event').textContent = submissionEventName(entry);
   byId('selected-date').textContent = stamp(easternTime, entry.submittedAt);
   byId('selected-receipt').textContent = entry.receipt;
   byId('entrant-notes').hidden = !entry.notes;
@@ -283,107 +292,190 @@ function setMutating(busy) {
   byId('delete-submission').disabled = busy;
   const draft = selected && drafts.get(selected.receipt);
   byId('review-fields').disabled = busy || Boolean(draft && draft.updatedAt !== selected.updatedAt);
-  syncEventCodeActions();
+  syncEventActions();
 }
 
-function syncEventCodeActions() {
-  const busy = mutating || Boolean(eventCodeRequest);
-  byId('save-event-code').disabled = busy || !eventCodeState;
-  byId('refresh-event-code-status').disabled = busy;
+function syncEventActions() {
+  const loading = Boolean(eventsRequest);
+  byId('event-fields').disabled = mutating || eventEditorStale;
+  byId('save-event').disabled = mutating || loading || !events || eventEditorStale;
+  byId('refresh-events').disabled = mutating || loading;
+  byId('new-event').disabled = mutating;
 }
 
-function clearEventCodeSettings() {
-  eventCodeRequest?.abort();
-  eventCodeRequest = null;
-  eventCodeState = null;
-  eventCodeSettings.open = false;
-  eventCodeForm.reset();
-  byId('event-code-status').textContent = '';
-  setMessage('event-code-message');
-  setMessage('event-code-error');
-  syncEventCodeActions();
-}
-
-function showEventCodeState({ source, revision }) {
-  if (!Object.hasOwn(eventCodeStatusLabels, source) || !(revision === null || Number.isSafeInteger(revision))) {
-    throw new Error('Invalid event code status.');
+function eventMetadata({ id, name, active, hasCode, revision }) {
+  if (!Number.isSafeInteger(id) || typeof name !== 'string' || typeof active !== 'boolean'
+    || typeof hasCode !== 'boolean' || !Number.isSafeInteger(revision)) {
+    throw new Error('Invalid event details.');
   }
-  eventCodeState = { revision };
-  byId('event-code-status').textContent = eventCodeStatusLabels[source];
+  return { id, name, active, hasCode, revision };
 }
 
-async function loadEventCodeStatus() {
-  if (!authenticated || eventCodeRequest || byId('event-code-fields').disabled) return;
+function renderEvents() {
+  const list = byId('event-list');
+  const filter = byId('event-filter');
+  const previousFilter = filter.value;
+  list.replaceChildren();
+  for (const option of [...filter.options].slice(2)) option.remove();
+
+  for (const entry of events || []) {
+    const id = String(entry.id);
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    button.className = 'admin-row';
+    button.type = 'button';
+    button.dataset.eventId = id;
+    button.setAttribute('aria-pressed', String(entry.id === editedEvent?.id));
+    button.setAttribute('aria-controls', 'event-form');
+    const name = document.createElement('span');
+    name.className = 'admin-row-name';
+    name.textContent = entry.name;
+    const status = document.createElement('span');
+    status.className = 'admin-status';
+    if (!entry.hasCode) {
+      status.dataset.eventState = 'needs-code';
+      status.textContent = entry.active ? 'Needs code' : 'Paused · Needs code';
+    } else {
+      status.dataset.eventState = entry.active ? 'active' : 'paused';
+      status.textContent = entry.active ? 'Active' : 'Paused';
+    }
+    button.append(name, status);
+    item.append(button);
+    list.append(item);
+
+    const option = document.createElement('option');
+    option.value = id;
+    option.textContent = entry.name;
+    filter.append(option);
+  }
+  filter.value = [...filter.options].some((option) => option.value === previousFilter) ? previousFilter : '';
+}
+
+function selectEvent(entry) {
+  editedEvent = entry;
+  eventEditorStale = false;
+  eventForm.reset();
+  byId('new-event').hidden = !entry;
+  byId('event-editor-heading').textContent = entry ? 'Edit event' : 'Create event';
+  byId('event-name').value = entry?.name || '';
+  byId('event-active-control').hidden = !entry;
+  byId('event-active').checked = entry?.active || false;
+  byId('event-start-help').hidden = Boolean(entry);
+  byId('event-code-value').required = !entry;
+  const codeHelp = entry?.hasCode
+    ? 'Leave this field blank to keep the current code. A replacement takes effect for new submissions.'
+    : 'This event needs a code before it can accept submissions.';
+  setMessage('event-code-keep', entry ? codeHelp : '');
+  byId('save-event').textContent = entry ? 'Save event' : 'Create event';
+  byId('event-list').querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+  if (entry) byId('event-list').querySelector(`[data-event-id="${entry.id}"]`)?.setAttribute('aria-pressed', 'true');
+  setMessage('event-message');
+  setMessage('event-error');
+  syncEventActions();
+}
+
+function clearEventSettings() {
+  eventsRequest?.abort();
+  eventsRequest = null;
+  events = null;
+  eventSettings.open = false;
+  selectEvent(null);
+  renderEvents();
+  byId('events-status').textContent = '';
+  setMessage('events-error');
+}
+
+async function loadEvents() {
+  if (!authenticated || eventsRequest) return;
   const request = new AbortController();
-  eventCodeRequest = request;
-  eventCodeState = null;
-  syncEventCodeActions();
-  setMessage('event-code-error');
-  setMessage('event-code-message');
-  byId('event-code-status').textContent = 'Checking event code status…';
+  eventsRequest = request;
+  syncEventActions();
+  setMessage('events-error');
+  byId('events-status').textContent = 'Loading events…';
   try {
-    const status = await api('/api/admin/event-code', { signal: request.signal });
-    if (!request.signal.aborted && authenticated) showEventCodeState(status);
+    const result = await api('/api/admin/events', { signal: request.signal });
+    if (request.signal.aborted || !authenticated) return;
+    events = result.events.map(eventMetadata).sort((a, b) => a.name.localeCompare(b.name));
+    renderEvents();
+    byId('events-status').textContent = events.length ? '' : 'No events yet.';
+    if (editedEvent && events.find((entry) => entry.id === editedEvent.id)?.revision !== editedEvent.revision) {
+      eventEditorStale = true;
+      setMessage('event-error', 'This event changed. Select it again to load its latest settings before saving.');
+    }
   } catch (error) {
     if (request.signal.aborted) return;
-    if (error.status === 401) {
-      reportError(error, 'event-code-error');
-    } else {
-      byId('event-code-status').textContent = 'Event code status unavailable.';
-      setMessage('event-code-error', 'Refresh code status to try again.');
-    }
+    byId('events-status').textContent = '';
+    if (error.status === 401) reportError(error, 'events-error');
+    else setMessage('events-error', 'Events could not load. Refresh events to try again.');
   } finally {
-    if (eventCodeRequest === request) {
-      eventCodeRequest = null;
-      syncEventCodeActions();
+    if (eventsRequest === request) {
+      eventsRequest = null;
+      syncEventActions();
     }
   }
 }
 
-async function saveEventCode(event) {
+async function saveEvent(event) {
   event.preventDefault();
-  if (!authenticated || mutating || deleteDialog.open || byId('signout').disabled || !eventCodeState || eventCodeRequest) return;
-  const input = byId('event-code-value');
-  const code = input.value.trim();
-  setMessage('event-code-message');
-  setMessage('event-code-error');
-  if (code.length < 12 || code.length > 256 || /[\u0000-\u001f\u007f]/.test(code)) {
-    setMessage('event-code-error', 'Use 12 to 256 characters without tabs or other control characters.');
-    input.focus();
+  if (!authenticated || mutating || deleteDialog.open || byId('signout').disabled || !events || eventsRequest || eventEditorStale) return;
+  const nameInput = byId('event-name');
+  const codeInput = byId('event-code-value');
+  const name = nameInput.value.trim();
+  const code = codeInput.value.trim();
+  const active = byId('event-active').checked;
+  const entry = editedEvent;
+  setMessage('event-message');
+  setMessage('event-error');
+  if (!name || name.length > 120) {
+    setMessage('event-error', 'Enter an event name of up to 120 characters.');
+    nameInput.focus();
+    return;
+  }
+  if ((!entry || code) && (code.length < 12 || code.length > 256 || /[\u0000-\u001f\u007f]/.test(code))) {
+    setMessage('event-error', 'Use 12 to 256 characters without tabs or other control characters.');
+    codeInput.focus();
+    return;
+  }
+  if (entry && !entry.active && active && !entry.hasCode && !code) {
+    setMessage('event-error', 'Enter a submission code to open this event.');
+    codeInput.focus();
     return;
   }
 
-  const { revision } = eventCodeState;
-  const saveButton = byId('save-event-code');
-  byId('event-code-fields').disabled = true;
+  const body = entry ? { name, active, revision: entry.revision } : { name };
+  if (code) body.code = code;
+  const saveButton = byId('save-event');
   saveButton.textContent = 'Saving…';
   setMutating(true);
   try {
-    const result = await api('/api/admin/event-code', { method: 'PUT', body: { code, revision } });
+    const result = await api(entry ? `/api/admin/events/${entry.id}` : '/api/admin/events', {
+      method: entry ? 'PATCH' : 'POST',
+      body,
+    });
     if (!authenticated) return;
-    if (result.source !== 'managed') throw new Error('Could not verify event code status.');
-    showEventCodeState(result);
-    eventCodeForm.reset();
-    setMessage('event-code-message', 'Event submission code saved.');
+    const saved = eventMetadata(result.event);
+    events = [...events.filter((item) => item.id !== saved.id), saved].sort((a, b) => a.name.localeCompare(b.name));
+    renderEvents();
+    selectEvent(saved);
+    setMessage('event-message', entry ? 'Event settings saved.' : 'Event created.');
+    void loadSubmissions();
   } catch (error) {
     if (!authenticated) return;
     if (error.status === 401) {
-      reportError(error, 'event-code-error');
-    } else if (error.status === 409 || !error.status || error.status >= 500) {
-      eventCodeState = null;
-      byId('event-code-status').textContent = 'Refresh code status to continue.';
-      const message = error.status === 409
-        ? 'Another staff member changed the event code. Refresh code status and review it before saving again.'
-        : 'The portal could not confirm whether the code was saved. Refresh code status before trying again.';
-      setMessage('event-code-error', message);
+      reportError(error, 'event-error');
+    } else if (error.status === 409 && error.reason === 'stale_revision') {
+      eventEditorStale = true;
+      setMessage('event-error', 'This event changed. Select it again after the list refreshes to review its latest settings.');
+      void loadEvents();
+    } else if (error.status === 409 && ['duplicate_name', 'duplicate_code'].includes(error.reason)) {
+      setMessage('event-error', error.message);
     } else if (error.status === 400) {
-      setMessage('event-code-error', 'Use 12 to 256 characters and choose a code that differs from the staff passphrase.');
+      setMessage('event-error', 'Check the event name and code. Choose a code that differs from the staff passphrase.');
     } else {
-      setMessage('event-code-error', 'The portal could not save the event code. Try again.');
+      setMessage('event-error', 'The portal could not confirm the save. Refresh events to check before trying again.');
     }
   } finally {
-    byId('event-code-fields').disabled = false;
-    saveButton.textContent = 'Save event code';
+    saveButton.textContent = editedEvent ? 'Save event' : 'Create event';
     setMutating(false);
   }
 }
@@ -553,7 +645,6 @@ byId('login-form').addEventListener('submit', async (event) => {
 byId('signout').addEventListener('click', async () => {
   if (mutating || deleteDialog.open) return;
   byId('signout').disabled = true;
-  clearEventCodeSettings();
   try {
     await api('/api/admin/logout', { method: 'POST' });
     showSession(false);
@@ -566,11 +657,24 @@ byId('signout').addEventListener('click', async () => {
   }
 });
 
-eventCodeSettings.addEventListener('toggle', () => {
-  if (eventCodeSettings.open) void loadEventCodeStatus();
+eventSettings.addEventListener('toggle', () => {
+  if (eventSettings.open && !events) void loadEvents();
 });
-eventCodeForm.addEventListener('submit', saveEventCode);
-byId('refresh-event-code-status').addEventListener('click', () => { void loadEventCodeStatus(); });
+eventForm.addEventListener('submit', saveEvent);
+byId('refresh-events').addEventListener('click', () => { void loadEvents(); });
+byId('new-event').addEventListener('click', () => {
+  if (mutating) return;
+  selectEvent(null);
+  byId('event-name').focus();
+});
+byId('event-list').addEventListener('click', (event) => {
+  if (mutating || eventsRequest) return;
+  const row = event.target.closest('button[data-event-id]');
+  const entry = row && events?.find((item) => item.id === Number(row.dataset.eventId));
+  if (!entry) return;
+  selectEvent(entry);
+  byId('event-name').focus();
+});
 byId('filter-form').addEventListener('submit', (event) => {
   event.preventDefault();
   resetQueue();
@@ -580,7 +684,11 @@ byId('search').addEventListener('input', () => {
   searchTimer = setTimeout(resetQueue, 275);
 });
 byId('status-filter').addEventListener('change', resetQueue);
-byId('refresh').addEventListener('click', () => { void loadSubmissions(); });
+byId('event-filter').addEventListener('change', resetQueue);
+byId('refresh').addEventListener('click', () => {
+  void loadEvents();
+  void loadSubmissions();
+});
 byId('previous-page').addEventListener('click', () => changePage(-pageSize));
 byId('next-page').addEventListener('click', () => changePage(pageSize));
 byId('review-form').addEventListener('input', captureDraft);
