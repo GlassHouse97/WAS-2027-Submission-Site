@@ -431,8 +431,13 @@ async function saveEvent(event) {
     nameInput.focus();
     return;
   }
-  if ((!entry || code) && (code.length < 12 || code.length > 256 || /[\u0000-\u001f\u007f]/.test(code))) {
-    setMessage('event-error', 'Use 12 to 256 characters without tabs or other control characters.');
+  if (!entry && !code) {
+    setMessage('event-error', 'Enter a submission code.');
+    codeInput.focus();
+    return;
+  }
+  if (/[\u0000-\u001f\u007f]/.test(code)) {
+    setMessage('event-error', 'Remove tabs and other control characters from the submission code.');
     codeInput.focus();
     return;
   }
@@ -471,6 +476,8 @@ async function saveEvent(event) {
       setMessage('event-error', error.message);
     } else if (error.status === 400) {
       setMessage('event-error', 'Check the event name and code. Choose a code that differs from the staff passphrase.');
+    } else if (error.status === 413) {
+      setMessage('event-error', 'The event details are too large to save. Shorten the submission code and try again.');
     } else {
       setMessage('event-error', 'The portal could not confirm the save. Refresh events to check before trying again.');
     }

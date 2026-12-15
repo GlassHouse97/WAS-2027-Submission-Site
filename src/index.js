@@ -1,4 +1,7 @@
 const MAX_FILES = 5;
+const MAX_EVENT_REQUEST_BYTES = 64 * 1024;
+// Leave room for contestant details and file names alongside any code staff can save.
+const MAX_UPLOAD_START_BYTES = MAX_EVENT_REQUEST_BYTES + 64 * 1024;
 const LEGACY_UPLOAD_BYTES = 20 * 1024 * 1024;
 const MAX_LEGACY_BODY_BYTES = LEGACY_UPLOAD_BYTES + 256 * 1024;
 const MAX_UPLOAD_BYTES = 125 * 1024 * 1024;
@@ -189,7 +192,7 @@ async function matchesLegacyCode(code, env) {
 
 async function findSubmissionEvent(value, env) {
   const code = typeof value === "string" ? value.trim() : "";
-  if (code && code.length <= 256) {
+  if (code) {
     const [digest, legacy] = await Promise.all([eventCodeDigest(env.DB, code), matchesLegacyCode(code, env)]);
     // A direct primary query resolves the active event at the time the application admits an upload.
     const { results } = await env.DB.prepare(`
@@ -204,9 +207,7 @@ async function findSubmissionEvent(value, env) {
 
 async function checkEventCode(value, env) {
   const code = typeof value === "string" ? value.trim() : "";
-  if (code.length < 12 || code.length > 256) {
-    throw new ApiError(400, "Enter an event code between 12 and 256 characters.");
-  }
+  if (!code) throw new ApiError(400, "Enter a submission code.");
   if (/[\x00-\x1f\x7f]/.test(code)) {
     throw new ApiError(400, "Use an event code without line breaks or other control characters.");
   }
@@ -272,7 +273,7 @@ async function listEvents(env) {
 }
 
 async function createEvent(request, env) {
-  const body = await readJson(request, 4096);
+  const body = await readJson(request, MAX_EVENT_REQUEST_BYTES);
   const name = checkEventName(body.name);
   const { digest, legacy } = await checkEventCode(body.code, env);
   // Reserve the fallback even while the default event is paused.
@@ -288,7 +289,7 @@ async function createEvent(request, env) {
 
 async function updateEvent(request, env, rawId) {
   const id = validEventId(rawId);
-  const body = await readJson(request, 4096);
+  const body = await readJson(request, MAX_EVENT_REQUEST_BYTES);
   const name = checkEventName(body.name);
   const { active, revision } = body;
   if (typeof active !== "boolean") throw new ApiError(400, "Choose whether this event is accepting submissions.");
@@ -446,7 +447,7 @@ async function startUpload(request, env) {
   const settings = config(env);
   if (!settings.submissionsOpen) throw new ApiError(403, "Submissions are currently closed.");
   await rateLimit(request, env.UPLOAD_RATE_LIMITER);
-  const body = await readJson(request, 64 * 1024);
+  const body = await readJson(request, MAX_UPLOAD_START_BYTES);
   const details = await checkDetails(body, env);
   const files = checkFiles(body.files, MAX_UPLOAD_BYTES);
   if (!await uploadSchemaAvailable(env.DB)) {
