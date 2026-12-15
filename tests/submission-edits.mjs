@@ -14,7 +14,7 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const FILE_LIMIT = 125 * 1024 * 1024;
 const encoder = new TextEncoder();
 
-function workerOptions(submissionsOpen) {
+function workerOptions(submissionsOpen, legacyCode) {
   return convertV4MiniflareOptions({
     modules: true,
     scriptPath: fileURLToPath(new URL('../src/index.js', import.meta.url)),
@@ -25,6 +25,7 @@ function workerOptions(submissionsOpen) {
     bindings: {
       ADMIN_PASSWORD: STAFF_PASSWORD,
       SUBMISSIONS_OPEN: String(submissionsOpen),
+      ...(legacyCode ? { SUBMISSION_CODE: legacyCode } : {}),
     },
   });
 }
@@ -380,5 +381,111 @@ test('public receipts and contestant edits against local D1 and R2', async (t) =
     assert.equal(result.feedback, 'Well done');
     assert.equal(result.canEdit, false);
     assert.ok(!Object.hasOwn(result, 'reviewNotes'));
+  });
+});
+
+test('staff event deletion against local D1 and R2', async (t) => {
+  const app = await setup(t);
+  const files = [{ name: 'fixture.txt', contents: 'Fixture submission' }];
+
+  function deleteEvent(event, status = 200, confirmation = {}) {
+    return app.admin('DELETE', `/events/${event.id}`, {
+      revision: event.revision,
+      confirmName: event.name,
+      ...confirmation,
+    }, status);
+  }
+
+  async function getEvent(id) {
+    const { events } = await app.admin('GET', '/events');
+    return events.find((event) => event.id === id);
+  }
+
+  await t.test('requires staff, the exact name and current revision, and never reuses a deleted ID', async () => {
+    const code = 'fixture-event-to-delete';
+    const { event } = await app.admin('POST', '/events', { name: 'Empty Fixture', code }, 201);
+    await app.request('DELETE', `/api/admin/events/${event.id}`, {
+      body: { revision: event.revision, confirmName: event.name },
+      status: 401,
+    });
+    await deleteEvent(event, 400, { confirmName: undefined });
+    await deleteEvent(event, 400, { confirmName: event.name.toLowerCase() });
+    await deleteEvent(event, 400, { confirmName: event.name + ' ' });
+    assert.deepEqual(await getEvent(event.id), event);
+
+    const { event: current } = await app.admin('PATCH', `/events/${event.id}`, {
+      name: event.name, revision: event.revision, active: false,
+    });
+    const stale = await deleteEvent(event, 409);
+    assert.equal(stale.reason, 'stale_revision');
+    assert.deepEqual(await getEvent(event.id), current);
+    assert.deepEqual(await deleteEvent(current), { deleted: true });
+    assert.equal(await getEvent(event.id), undefined);
+
+    const { event: replacement } = await app.admin('POST', '/events', { name: event.name, code }, 201);
+    assert.notEqual(replacement.id, event.id);
+    await deleteEvent(current, 404);
+    assert.deepEqual(await getEvent(replacement.id), replacement);
+  });
+
+  await t.test('allows deletion of the empty default event and frees its legacy fallback code', async () => {
+    const legacyCode = 'fixture-default-legacy-code';
+    await app.worker.setOptions(workerOptions(true, legacyCode));
+    try {
+      const defaultEvent = await getEvent(1);
+      assert.ok(defaultEvent?.hasCode);
+      const reserved = await app.admin('POST', '/events', {
+        name: 'Uses the legacy code', code: legacyCode,
+      }, 409);
+      assert.equal(reserved.reason, 'duplicate_code');
+      assert.deepEqual(await deleteEvent(defaultEvent), { deleted: true });
+      assert.equal(await getEvent(1), undefined);
+
+      const { event } = await app.admin('POST', '/events', {
+        name: defaultEvent.name, code: legacyCode,
+      }, 201);
+      assert.notEqual(event.id, 1);
+      assert.equal(event.hasCode, true);
+    } finally {
+      await app.worker.setOptions(workerOptions(true));
+    }
+  });
+
+  await t.test('protects an event with a completed submission', async () => {
+    const code = 'fixture-protected-submission';
+    const { event } = await app.admin('POST', '/events', { name: 'Completed fixture', code }, 201);
+    const upload = await app.start({
+      ...contestantDetails('Completed fixture entrant', '', code),
+      files: fileMetadata(files),
+    });
+    const { receipt } = await app.complete(upload, await app.uploadParts(upload, files));
+    const refusal = await deleteEvent(event, 409);
+    assert.equal(refusal.reason, 'event_has_submissions');
+    assert.deepEqual(await getEvent(event.id), { ...event, hasSubmissions: true });
+    const { event: paused } = await app.admin('PATCH', `/events/${event.id}`, {
+      name: event.name, revision: event.revision, active: false,
+    });
+    assert.equal(paused.hasSubmissions, true);
+    assert.equal((await deleteEvent(paused, 409)).reason, 'event_has_submissions');
+    assert.equal((await app.rowFor(receipt)).eventId, event.id);
+  });
+
+  await t.test('protects an event with an unexpired upload and allows deletion after expiry', async () => {
+    const code = 'fixture-protected-upload';
+    const { event } = await app.admin('POST', '/events', { name: 'Pending fixture', code }, 201);
+    const upload = await app.start({
+      ...contestantDetails('Pending fixture entrant', '', code),
+      files: fileMetadata(files),
+    });
+    const refusal = await deleteEvent(event, 409);
+    assert.equal(refusal.reason, 'event_has_uploads');
+    assert.deepEqual(await getEvent(event.id), { ...event, hasUploads: true });
+
+    const db = await app.worker.getD1Database('DB');
+    await db.prepare('UPDATE upload_sessions SET expires_at = ? WHERE receipt = ?')
+      .bind(Date.now() - 1_000, upload.receipt).run();
+    assert.deepEqual(await deleteEvent(event), { deleted: true });
+    assert.equal(await getEvent(event.id), undefined);
+    await app.complete(upload, { files: [] }, 410);
   });
 });

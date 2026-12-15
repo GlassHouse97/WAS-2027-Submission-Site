@@ -229,6 +229,8 @@ function serializeEvent(row, env) {
     name: row.name,
     active: Boolean(row.active),
     hasCode: row.code_digest !== null || (row.id === 1 && Boolean(env.SUBMISSION_CODE)),
+    hasSubmissions: Boolean(row.has_submissions),
+    hasUploads: Boolean(row.has_uploads),
     revision: row.revision,
   };
 }
@@ -238,6 +240,8 @@ function eventConflict(reason) {
     duplicate_name: "That event name is already in use.",
     duplicate_code: "That submission code is already assigned to an event.",
     stale_revision: "This event changed. Refresh its settings before saving.",
+    event_has_submissions: "This event has submissions. Pause it to stop new submissions and keep its records.",
+    event_has_uploads: "This event has an upload in progress. Wait for it to finish or expire, then refresh events.",
   };
   return new ApiError(409, messages[reason], {}, reason);
 }
@@ -270,10 +274,21 @@ function validEventId(value) {
   return id;
 }
 
+// Use the very same predicates for the dashboard and the atomic delete. New
+// submissions and edits store their event ID in different session fields.
+const EVENT_HAS_SUBMISSIONS = "EXISTS (SELECT 1 FROM submissions WHERE event_id = submission_events.id)";
+const EVENT_HAS_UPLOADS = `EXISTS (
+  SELECT 1 FROM upload_sessions
+  WHERE expires_at > ? AND json_extract(payload, '$.cleaning') IS NOT 1
+    AND COALESCE(json_extract(payload, '$.eventId'), json_extract(payload, '$.event.id')) = submission_events.id
+)`;
+const EVENT_FIELDS = `id, name, active, code_digest, revision,
+  ${EVENT_HAS_SUBMISSIONS} AS has_submissions, ${EVENT_HAS_UPLOADS} AS has_uploads`;
+
 async function listEvents(env) {
   const { results } = await env.DB.prepare(`
-    SELECT id, name, active, code_digest, revision FROM submission_events ORDER BY id
-  `).all();
+    SELECT ${EVENT_FIELDS} FROM submission_events ORDER BY id
+  `).bind(Date.now()).all();
   return json({ events: results.map((event) => serializeEvent(event, env)) });
 }
 
@@ -282,9 +297,11 @@ async function createEvent(request, env) {
   const name = checkEventName(body.name);
   const { digest, legacy } = await checkEventCode(body.code, env);
   // Reserve the fallback even while the default event is paused.
+  // SQLite reuses deleted row IDs. Give new events random 52-bit IDs so stale
+  // admin pages cannot target a replacement event and ID 1 stays reserved.
   const created = await writeEvent(env.DB.prepare(`
-    INSERT INTO submission_events (name, code_digest)
-    SELECT ?, ?
+    INSERT INTO submission_events (id, name, code_digest)
+    SELECT 2 + abs(random() % 4503599627370496), ?, ?
     WHERE ? = 0 OR NOT EXISTS (SELECT 1 FROM submission_events WHERE id = 1 AND code_digest IS NULL)
     RETURNING id, name, active, code_digest, revision
   `).bind(name, digest, legacy));
@@ -307,13 +324,41 @@ async function updateEvent(request, env, rawId) {
     SET name = ?, active = ?, code_digest = COALESCE(?, code_digest), revision = revision + 1
     WHERE id = ? AND revision = ?
     AND (? = 0 OR id = 1 OR NOT EXISTS (SELECT 1 FROM submission_events WHERE id = 1 AND code_digest IS NULL))
-    RETURNING id, name, active, code_digest, revision
-  `).bind(name, Number(active), digest, id, revision, legacy));
+    RETURNING ${EVENT_FIELDS}
+  `).bind(name, Number(active), digest, id, revision, legacy, Date.now()));
   if (updated) return json({ event: serializeEvent(updated, env) });
 
   const current = await env.DB.prepare("SELECT revision FROM submission_events WHERE id = ?").bind(id).first();
   if (!current) throw new ApiError(404, "Event not found.");
   throw eventConflict(current.revision === revision ? "duplicate_code" : "stale_revision");
+}
+
+async function deleteEvent(request, env, rawId) {
+  const id = validEventId(rawId);
+  const { revision, confirmName } = await readJson(request, 4096);
+  if (!Number.isSafeInteger(revision) || revision < 1) {
+    throw new ApiError(400, "A valid event revision is required.");
+  }
+  const mismatch = "Type the exact saved event name to confirm deletion.";
+  if (typeof confirmName !== "string" || !confirmName) throw new ApiError(400, mismatch);
+
+  // Event names normally have NOCASE collation. Confirmation is case sensitive.
+  const deleted = await env.DB.prepare(`
+    DELETE FROM submission_events
+    WHERE id = ? AND revision = ? AND name = ? COLLATE BINARY
+      AND NOT ${EVENT_HAS_SUBMISSIONS} AND NOT ${EVENT_HAS_UPLOADS}
+    RETURNING id
+  `).bind(id, revision, confirmName, Date.now()).first();
+  if (deleted) return json({ deleted: true });
+
+  const current = await env.DB.prepare(`SELECT ${EVENT_FIELDS} FROM submission_events WHERE id = ?`)
+    .bind(Date.now(), id).first();
+  if (!current) throw new ApiError(404, "Event not found.");
+  if (current.revision !== revision) throw eventConflict("stale_revision");
+  if (current.name !== confirmName) throw new ApiError(400, mismatch);
+  if (current.has_submissions) throw eventConflict("event_has_submissions");
+  if (current.has_uploads) throw eventConflict("event_has_uploads");
+  throw eventConflict("stale_revision");
 }
 
 function checkFiles(files, maxBytes, retained = []) {
@@ -377,7 +422,7 @@ async function findSavedSubmission(database, uploadId) {
 
 async function saveSubmission(database, uploadId, details, files, sessionPayload) {
   for (let attempt = 0; attempt < 3; attempt++) {
-    const receipt = sessionPayload && !details.shortReceipt ? uploadId : newReceipt();
+    const receipt = details.shortReceipt ? newReceipt() : uploadId;
     try {
       const saved = await insertSubmission(database, uploadId, receipt, details, files, sessionPayload);
       if (saved) return receipt;
@@ -394,10 +439,10 @@ async function saveSubmission(database, uploadId, details, files, sessionPayload
 
 async function insertSubmission(database, uploadId, receipt, details, files, sessionPayload) {
   const now = new Date().toISOString();
-  const guard = sessionPayload === undefined ? "" : `WHERE EXISTS (
+  const guard = `WHERE EXISTS (
     SELECT 1 FROM upload_sessions WHERE receipt = ? AND payload = ? AND expires_at > ?
   )`;
-  const values = sessionPayload === undefined ? [] : [uploadId, sessionPayload, Date.now()];
+  const values = [uploadId, sessionPayload, Date.now()];
   const statements = [
     database.prepare(`
       INSERT INTO submissions (receipt, initial_upload_id, name, email, team, notes, submitted_at, updated_at, max_score, event_id)
@@ -407,14 +452,12 @@ async function insertSubmission(database, uploadId, receipt, details, files, ses
       INSERT INTO submission_files (id, receipt, position, name, size, object_key)
       SELECT ?, ?, ?, ?, ?, ? ${guard}
     `).bind(id, receipt, position, name, size, attachmentKey(uploadId, id), ...values)),
-  ];
-  if (sessionPayload !== undefined) {
     // Only a session that also inserted its submission row can be removed by completion.
-    statements.push(database.prepare(`
+    database.prepare(`
       DELETE FROM upload_sessions WHERE receipt = ? AND payload = ?
       AND EXISTS (SELECT 1 FROM submissions WHERE receipt = ?)
-    `).bind(uploadId, sessionPayload, receipt));
-  }
+    `).bind(uploadId, sessionPayload, receipt),
+  ];
 
   const [insert] = await database.batch(statements);
   return insert.meta.changes === 1;
@@ -427,6 +470,27 @@ async function storeFile(bucket, key, file) {
     file.stream().pipeTo(stream.writable),
     bucket.put(key, stream.readable, { httpMetadata: { contentType: "application/octet-stream" } }),
   ]);
+}
+
+// Claim the event in the same statement that checks it still exists. Either
+// deletion wins and the upload stops, or this session prevents deletion.
+async function registerUpload(database, uploadId, details) {
+  const payload = JSON.stringify(details);
+  const eventId = details.eventId ?? details.event.id;
+  let result;
+  try {
+    result = await database.prepare(`
+      INSERT INTO upload_sessions (receipt, payload, expires_at)
+      SELECT ?, ?, ? FROM submission_events WHERE id = ?
+    `).bind(uploadId, payload, Date.now() + UPLOAD_TTL_MS, eventId).run();
+  } catch (error) {
+    // A timed-out insert may have committed. Keep that session recoverable.
+    const existing = await database.prepare("SELECT payload FROM upload_sessions WHERE receipt = ?").bind(uploadId).first();
+    if (existing?.payload !== payload) throw error;
+    return payload;
+  }
+  if (!result.meta.changes) throw new ApiError(409, "This event is no longer available.", {}, "event_removed");
+  return payload;
 }
 
 async function createSubmission(request, env) {
@@ -446,6 +510,9 @@ async function createSubmission(request, env) {
   if (rawFiles.some((file) => !(file instanceof File))) throw new ApiError(400, "Each attachment must be a nonempty file.");
   const files = checkFiles(rawFiles, LEGACY_UPLOAD_BYTES);
   const uploadId = crypto.randomUUID();
+  // Protect even a single-request upload while its files are being saved to R2.
+  const entry = { ...details, maxScore: settings.scoreMax, shortReceipt: true, singleRequest: true, files };
+  const payload = await registerUpload(env.DB, uploadId, entry);
 
   try {
     for (const [position, file] of rawFiles.entries()) {
@@ -454,13 +521,15 @@ async function createSubmission(request, env) {
   } catch (error) {
     try {
       await env.FILES.delete(files.map(({ id }) => attachmentKey(uploadId, id)));
+      await env.DB.prepare("DELETE FROM upload_sessions WHERE receipt = ? AND payload = ?").bind(uploadId, payload).run();
     } catch {
       console.error("Could not clean up an incomplete upload.");
     }
     throw error;
   }
 
-  const receipt = await saveSubmission(env.DB, uploadId, { ...details, maxScore: settings.scoreMax }, files);
+  const receipt = await saveSubmission(env.DB, uploadId, entry, files, payload);
+  if (!receipt) throw new ApiError(410, UPLOAD_EXPIRED);
   return json({ receipt }, 201);
 }
 
@@ -554,15 +623,13 @@ async function startUpload(request, env) {
     throw error;
   }
 
-  const payload = JSON.stringify({ ...details, files: uploads });
-  const expiresAt = Date.now() + UPLOAD_TTL_MS;
   try {
-    await env.DB.prepare("INSERT INTO upload_sessions (receipt, payload, expires_at) VALUES (?, ?, ?)")
-      .bind(receipt, payload, expiresAt).run();
+    await registerUpload(env.DB, receipt, { ...details, files: uploads });
   } catch (error) {
-    // Leave an uncertain write recoverable. Unstarted R2 uploads age out through R2's own lifecycle.
-    const existing = await readUploadSession(env.DB, receipt);
-    if (existing?.payload !== payload) throw error;
+    if (error.reason === "event_removed") {
+      await Promise.allSettled(uploads.map((file) => abortUpload(env, receipt, file)));
+    }
+    throw error;
   }
   return json({ receipt, partSize: UPLOAD_PART_BYTES, files: files.map(({ id }) => ({ id })) }, 201);
 }
@@ -572,7 +639,7 @@ async function readUploadSession(database, receipt) {
     .bind(receipt, Date.now()).first();
   if (!row) return null;
   const details = JSON.parse(row.payload);
-  return details.cleaning ? null : { payload: row.payload, details };
+  return details.cleaning || details.singleRequest ? null : { payload: row.payload, details };
 }
 
 async function putUploadPart(request, env, rawReceipt, rawFile, rawPartNumber) {
@@ -776,7 +843,9 @@ async function cleanupExpiredUploads(env) {
       `).bind(cleaning, Date.now() + UPLOAD_GRACE_MS, receipt, payload, now).run();
       if (claimed.meta.changes !== 1) continue;
       if (details.files.length && !await findSavedSubmission(env.DB, receipt)) {
-        for (const file of details.files) await abortUpload(env, receipt, file);
+        if (!details.singleRequest) {
+          for (const file of details.files) await abortUpload(env, receipt, file);
+        }
         await env.FILES.delete(details.files.map(({ id }) => attachmentKey(receipt, id)));
       }
       await env.DB.prepare("DELETE FROM upload_sessions WHERE receipt = ? AND payload = ?")
@@ -1214,7 +1283,8 @@ async function routeAdmin(request, url, env, context) {
   }
   const event = /^\/api\/admin\/events\/([^/]+)$/.exec(pathname);
   if (event) {
-    requireMethod(request, "PATCH");
+    requireMethod(request, "PATCH", "DELETE");
+    if (request.method === "DELETE") return deleteEvent(request, env, event[1]);
     return updateEvent(request, env, event[1]);
   }
   if (pathname === "/api/admin/submissions") {

@@ -21,6 +21,9 @@ const entryDate = new Intl.DateTimeFormat('en-US', {
 const pageSize = 12;
 const drafts = new Map();
 const deleteDialog = byId('delete-dialog');
+const eventDeleteIntro = byId('event-delete-intro');
+const eventDeleteConfirmation = byId('event-delete-confirmation');
+const eventDeleteNameInput = byId('event-delete-name-input');
 const eventSettings = byId('event-settings');
 const eventForm = byId('event-form');
 const submissionHistory = byId('submission-history');
@@ -36,6 +39,7 @@ let historyLoaded = false;
 let searchTimer;
 let mutating = false;
 let deleteTarget = null;
+let eventDeleteTarget = null;
 let eventsRequest = null;
 let events = null;
 let editedEvent = null;
@@ -78,6 +82,9 @@ function showSession(isAuthenticated) {
   }
 
   if (deleteDialog.open) deleteDialog.close();
+  if (eventDeleteIntro.open) eventDeleteIntro.close();
+  if (eventDeleteConfirmation.open) eventDeleteConfirmation.close();
+  clearEventDeleteConfirmation();
   clearEventSettings();
   clearPendingOpen();
   rosterRequest?.abort();
@@ -377,20 +384,34 @@ function setMutating(busy) {
   syncEventActions();
 }
 
+function adminDialogOpen() {
+  return deleteDialog.open || eventDeleteIntro.open || eventDeleteConfirmation.open;
+}
+
+function eventDeletionBlock(entry) {
+  if (entry?.hasSubmissions) return 'This event has submissions. Pausing stops new entries and keeps existing submissions.';
+  if (entry?.hasUploads) return 'This event has uploads in progress. Pause it to stop new entries, then refresh events after the uploads finish or expire.';
+  return '';
+}
+
 function syncEventActions() {
   const loading = Boolean(eventsRequest);
+  const current = events?.find((entry) => entry.id === editedEvent?.id);
+  const deletionBlock = eventDeletionBlock(current);
   byId('event-fields').disabled = mutating || eventEditorStale;
   byId('save-event').disabled = mutating || loading || !events || eventEditorStale;
   byId('refresh-events').disabled = mutating || loading;
   byId('new-event').disabled = mutating;
+  byId('delete-event').disabled = mutating || loading || eventEditorStale || !current || Boolean(deletionBlock);
+  if (byId('event-delete-unavailable').textContent !== deletionBlock) setMessage('event-delete-unavailable', deletionBlock);
 }
 
-function eventMetadata({ id, name, active, hasCode, revision }) {
+function eventMetadata({ id, name, active, hasCode, revision, hasSubmissions, hasUploads }) {
   if (!Number.isSafeInteger(id) || typeof name !== 'string' || typeof active !== 'boolean'
     || typeof hasCode !== 'boolean' || !Number.isSafeInteger(revision)) {
     throw new Error('Invalid event details.');
   }
-  return { id, name, active, hasCode, revision };
+  return { id, name, active, hasCode, revision, hasSubmissions: hasSubmissions === true, hasUploads: hasUploads === true };
 }
 
 function renderEvents() {
@@ -438,6 +459,7 @@ function selectEvent(entry) {
   eventEditorStale = false;
   eventForm.reset();
   byId('new-event').hidden = !entry;
+  byId('event-delete-controls').hidden = !entry;
   byId('event-editor-heading').textContent = entry ? 'Edit event' : 'Create event';
   byId('event-name').value = entry?.name || '';
   byId('event-active-control').hidden = !entry;
@@ -499,7 +521,7 @@ async function loadEvents() {
 
 async function saveEvent(event) {
   event.preventDefault();
-  if (!authenticated || mutating || deleteDialog.open || byId('signout').disabled || !events || eventsRequest || eventEditorStale) return;
+  if (!authenticated || mutating || adminDialogOpen() || byId('signout').disabled || !events || eventsRequest || eventEditorStale) return;
   const nameInput = byId('event-name');
   const codeInput = byId('event-code-value');
   const name = nameInput.value.trim();
@@ -569,9 +591,112 @@ async function saveEvent(event) {
   }
 }
 
+function syncEventDeleteConfirmation() {
+  byId('confirm-event-delete').disabled = mutating || !eventDeleteConfirmation.open
+    || !eventDeleteTarget || eventDeleteNameInput.value !== eventDeleteTarget.name;
+}
+
+function clearEventDeleteConfirmation() {
+  eventDeleteTarget = null;
+  byId('event-delete-intro-name').textContent = '';
+  byId('event-delete-confirm-name').textContent = '';
+  eventDeleteNameInput.value = '';
+  eventDeleteNameInput.disabled = false;
+  setMessage('event-delete-error');
+  syncEventDeleteConfirmation();
+}
+
+function openEventDelete() {
+  if (!authenticated || !editedEvent || adminDialogOpen() || byId('delete-event').disabled || byId('signout').disabled) return;
+  eventDeleteTarget = editedEvent;
+  byId('event-delete-intro-name').textContent = eventDeleteTarget.name;
+  eventDeleteIntro.showModal();
+  byId('cancel-event-delete-intro').focus();
+}
+
+function continueEventDelete() {
+  if (!eventDeleteIntro.open || !eventDeleteTarget || mutating) return;
+  eventDeleteNameInput.value = '';
+  byId('event-delete-confirm-name').textContent = eventDeleteTarget.name;
+  setMessage('event-delete-error');
+  eventDeleteIntro.close();
+  eventDeleteConfirmation.showModal();
+  syncEventDeleteConfirmation();
+  byId('cancel-event-delete-confirmation').focus();
+}
+
+function removeEventFromList(id) {
+  const wasFiltered = byId('event-filter').value === String(id);
+  events = events.filter((entry) => entry.id !== id);
+  renderEvents();
+  selectEvent(null);
+  byId('events-status').textContent = events.length ? '' : 'No events yet.';
+  if (wasFiltered) resetQueue();
+}
+
+async function confirmEventDelete() {
+  const confirm = byId('confirm-event-delete');
+  const cancel = byId('cancel-event-delete-confirmation');
+  if (!authenticated || !eventDeleteTarget || !eventDeleteConfirmation.open || mutating
+    || confirm.disabled || eventDeleteNameInput.value !== eventDeleteTarget.name) return;
+  const { id, revision, name } = eventDeleteTarget;
+  setMutating(true);
+  syncEventDeleteConfirmation();
+  cancel.disabled = true;
+  eventDeleteNameInput.disabled = true;
+  confirm.textContent = 'Deleting…';
+  setMessage('event-delete-error');
+
+  try {
+    const result = await api(`/api/admin/events/${id}`, {
+      method: 'DELETE',
+      body: { revision, confirmName: name },
+    });
+    if (!authenticated) return;
+    if (result?.deleted !== true) throw new Error('The portal could not verify the deletion.');
+    removeEventFromList(id);
+    setMessage('event-message', `Deleted ${name}.`);
+    eventDeleteConfirmation.close();
+  } catch (error) {
+    if (!authenticated) return;
+    if (error.status === 401) {
+      reportError(error, 'event-delete-error');
+    } else if (error.status === 409 && (error.reason === 'event_has_submissions' || error.reason === 'event_has_uploads')) {
+      const flag = error.reason === 'event_has_submissions' ? 'hasSubmissions' : 'hasUploads';
+      events = events.map((entry) => entry.id === id ? { ...entry, [flag]: true } : entry);
+      setMessage('event-delete-error', eventDeletionBlock({ [flag]: true }));
+      eventDeleteTarget = null;
+      void loadEvents();
+    } else if (error.status === 409 && error.reason === 'stale_revision') {
+      eventEditorStale = true;
+      eventDeleteTarget = null;
+      setMessage('event-delete-error', 'This event changed. Cancel and select it again to review the latest settings.');
+      setMessage('event-error', 'This event changed. Select it again to load its latest settings.');
+      void loadEvents();
+    } else if (error.status === 404) {
+      eventDeleteTarget = null;
+      removeEventFromList(id);
+      setMessage('event-delete-error', 'This event is no longer available. Cancel to return to the event list.');
+      void loadEvents();
+    } else if (error.status === 400) {
+      eventDeleteNameInput.value = '';
+      setMessage('event-delete-error', 'Type the exact saved event name to confirm.');
+    } else {
+      setMessage('event-delete-error', 'The portal could not confirm the deletion. Try again or cancel and refresh events.');
+    }
+  } finally {
+    setMutating(false);
+    confirm.textContent = 'Delete event';
+    cancel.disabled = false;
+    eventDeleteNameInput.disabled = eventDeleteConfirmation.open && !eventDeleteTarget;
+    syncEventDeleteConfirmation();
+    if (eventDeleteConfirmation.open) cancel.focus();
+  }
+}
+
 async function saveReview(event) {
   event.preventDefault();
-  if (!selected || mutating || deleteDialog.open || byId('signout').disabled) return;
+  if (!selected || mutating || adminDialogOpen() || byId('signout').disabled) return;
   const entry = selected;
   const draft = drafts.get(entry.receipt) || draftFor(entry);
   const publish = event.submitter === byId('publish-score');
@@ -633,7 +758,7 @@ function clearPendingOpen() {
 
 async function openSubmission(button) {
   const receipt = button.dataset.receipt;
-  if (!authenticated || mutating || deleteDialog.open || byId('signout').disabled || openRequest?.receipt === receipt) return;
+  if (!authenticated || mutating || adminDialogOpen() || byId('signout').disabled || openRequest?.receipt === receipt) return;
 
   clearPendingOpen();
   selectSubmission(null);
@@ -681,7 +806,7 @@ async function openSubmission(button) {
 }
 
 function openDeleteDialog() {
-  if (!selected || mutating || deleteDialog.open || byId('signout').disabled) return;
+  if (!selected || mutating || adminDialogOpen() || byId('signout').disabled) return;
   clearTimeout(searchTimer);
   deleteTarget = selected;
   byId('delete-name').textContent = deleteTarget.name;
@@ -785,7 +910,7 @@ byId('login-form').addEventListener('submit', async (event) => {
 });
 
 byId('signout').addEventListener('click', async () => {
-  if (mutating || deleteDialog.open) return;
+  if (mutating || adminDialogOpen()) return;
   byId('signout').disabled = true;
   clearPendingOpen();
   try {
@@ -818,6 +943,34 @@ byId('event-list').addEventListener('click', (event) => {
   selectEvent(entry);
   byId('event-name').focus();
 });
+byId('delete-event').addEventListener('click', openEventDelete);
+byId('continue-event-delete').addEventListener('click', continueEventDelete);
+byId('event-delete-confirm-form').addEventListener('submit', (event) => event.preventDefault());
+eventDeleteNameInput.addEventListener('input', syncEventDeleteConfirmation);
+byId('confirm-event-delete').addEventListener('click', confirmEventDelete);
+for (const [dialog, cancelId] of [
+  [eventDeleteIntro, 'cancel-event-delete-intro'],
+  [eventDeleteConfirmation, 'cancel-event-delete-confirmation'],
+]) {
+  byId(cancelId).addEventListener('click', () => {
+    if (!mutating) dialog.close();
+  });
+  dialog.addEventListener('cancel', (event) => {
+    if (mutating) event.preventDefault();
+  });
+  dialog.addEventListener('close', () => {
+    if (eventDeleteIntro.open || eventDeleteConfirmation.open) return;
+    clearEventDeleteConfirmation();
+    if (!authenticated) return;
+    if (!editedEvent) {
+      byId('event-name').focus();
+    } else if (!byId('delete-event').disabled) {
+      byId('delete-event').focus();
+    } else {
+      byId('event-list').querySelector(`[data-event-id="${editedEvent.id}"]`)?.focus();
+    }
+  });
+}
 byId('filter-form').addEventListener('submit', (event) => {
   event.preventDefault();
   resetQueue();

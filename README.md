@@ -69,6 +69,31 @@ Uploads already in progress during this upgrade keep the older UUID receipt. Aft
 
 The portal uses receipt codes for status checks. It does not email receipts or scoring updates. The staff passphrase is shared across reviewers, with sessions expiring after eight hours. Rotating `ADMIN_PASSWORD` invalidates existing staff sessions.
 
+## Delete an empty event
+
+In **Manage events**, select an event and choose **Delete event**. Review the event, choose **Continue**, then type its exact saved name in the second dialog and confirm. This permanently removes the event and its code assignment. It does not change Cloudflare variables. The same rules apply to **Default event**.
+
+The Worker checks for submissions, active uploads and changes to the event again when staff confirm. If the event has entries, clear **Accept new submissions for this event** and choose **Save event** to pause it and preserve the records. For a pending upload, wait for completion or expiry and choose **Refresh events**.
+
+## D1 table guide
+
+The Worker's `DB` binding points to `was-2027-submissions`. The `FILES` binding points to the private `was-2027-submission-files` R2 bucket. D1 tracks which files belong to each entry and version. R2 stores the actual Excel, PDF and other file contents.
+
+| Table | Why it exists |
+| --- | --- |
+| `submission_events` | One row per event. Stores the name, whether submissions are open, a hash of the event code and a revision number to prevent conflicting changes. **Default event** is a row here. |
+| `submission_event_settings` | Keeps the shared random value (salt) used to verify event codes and detect duplicates without storing readable codes. Changing it would invalidate existing code checks. |
+| `submissions` | One current entry per receipt. Links to its event and stores the contestant, team, notes, grading status, score, feedback, reviewer notes and timestamps. |
+| `submission_files` | One row per current attachment. Connects the receipt to the file name, order, size and R2 storage key. |
+| `submission_history` | Saves the previous version number, timestamp and contestant notes each time a team confirms an edit. |
+| `submission_history_files` | Records which files belonged to each prior version so staff can download earlier work. A retained file can reference the same R2 object across versions. |
+| `upload_sessions` | Holds temporary upload details, file identifiers and expiry while the portal assembles an entry or edit. A live session protects its event from deletion. |
+| `pending_file_deletions` | Queues R2 keys until deletion succeeds, allowing cleanup to retry if a storage request fails. |
+| `event_submission_code` | Legacy single-code table. Migration `0005` used it to initialize the default event. The current Worker manages codes in `submission_events`. |
+| `d1_migrations` | Wrangler tracks the schema changes already applied to this database. |
+| `sqlite_sequence` | [SQLite](https://www.sqlite.org/fileformat.html#the_sqlite_sequence_table) tracks the highest generated IDs for tables using `AUTOINCREMENT`. |
+| `_cf_KV` | [Cloudflare D1](https://developers.cloudflare.com/d1/best-practices/import-export-data/) reserves this table for its storage system. |
+
 ## Verify a change
 
 ```powershell
