@@ -10,6 +10,9 @@ const submitError = document.querySelector('#submission-error');
 const lookupError = document.querySelector('#lookup-error');
 const submitButton = document.querySelector('#submit-button');
 const editButton = document.querySelector('#edit-entry');
+const reviewDialog = document.querySelector('#submission-review');
+const reviewFileCount = document.querySelector('#review-file-count');
+const reviewFiles = document.querySelector('#review-files');
 const lookupButton = document.querySelector('#lookup-button');
 const successPanel = document.querySelector('#submission-success');
 const statusResult = document.querySelector('#status-result');
@@ -116,10 +119,15 @@ function fileLabel(file) {
 function renderFiles() {
   pickedFiles.replaceChildren();
   pickedFiles.hidden = files.length === 0;
+  reviewFiles.replaceChildren();
+  reviewFileCount.textContent = `${files.length} ${files.length === 1 ? 'file' : 'files'} selected`;
   files.forEach((file, index) => {
     const item = document.createElement('li');
     const label = document.createElement('span');
     label.textContent = fileLabel(file);
+    const reviewItem = document.createElement('li');
+    reviewItem.textContent = label.textContent;
+    reviewFiles.append(reviewItem);
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'button button-secondary';
@@ -237,6 +245,7 @@ async function sendFiles(upload) {
 function resetUploadControls() {
   submissionFields.disabled = Boolean(pendingUpload);
   editButton.hidden = !pendingUpload || pendingUpload.finishing;
+  submitButton.setAttribute('aria-haspopup', pendingUpload ? 'false' : 'dialog');
   const label = pendingUpload?.finishing ? 'Finish submission' : pendingUpload ? 'Retry upload' : 'Submit entry';
   setBusy(submitButton, false, label, 'Uploading…');
 }
@@ -249,9 +258,9 @@ editButton.addEventListener('click', () => {
   submissionForm.elements.name.focus();
 });
 
-submissionForm.addEventListener('submit', async (event) => {
+submissionForm.addEventListener('submit', (event) => {
   event.preventDefault();
-  if (submitButton.disabled) return;
+  if (submitButton.disabled || reviewDialog.open) return;
   setMessage(submitError);
   if (files.length === 0) {
     setMessage(fileError, 'Choose at least one result file.');
@@ -264,6 +273,18 @@ submissionForm.addEventListener('submit', async (event) => {
     return;
   }
 
+  if (pendingUpload) uploadEntry();
+  else reviewDialog.showModal();
+});
+
+document.querySelector('#back-to-entry').addEventListener('click', () => reviewDialog.close());
+document.querySelector('#confirm-entry').addEventListener('click', () => {
+  if (!reviewDialog.open || submitButton.disabled) return;
+  reviewDialog.close();
+  uploadEntry();
+});
+
+async function uploadEntry() {
   const details = pendingUpload ? undefined : new FormData(submissionForm);
   submissionFields.disabled = true;
   editButton.hidden = true;
@@ -329,7 +350,7 @@ submissionForm.addEventListener('submit', async (event) => {
     resetUploadControls();
     if (!submissionForm.hidden && document.activeElement === document.body) submitButton.focus();
   }
-});
+}
 
 document.querySelector('#copy-receipt').addEventListener('click', async () => {
   try {

@@ -86,7 +86,7 @@
           </div>
           <p class="inline-error" id="submission-error" role="alert" hidden></p>
           <div class="form-actions">
-            <button class="button button-primary" type="submit" id="submit-button">Submit entry</button>
+            <button class="button button-primary" type="submit" id="submit-button" aria-haspopup="dialog">Submit entry</button>
             <button class="button button-secondary" type="button" id="edit-entry" hidden>Edit entry</button>
             <p>Keep your receipt code to check your score later.</p>
           </div>
@@ -132,6 +132,27 @@
       </aside>
     </div>
   </main>
+
+  <dialog class="portal-card submission-review" id="submission-review" aria-labelledby="review-heading" aria-describedby="review-message">
+    <div class="card-heading">
+      <span class="card-icon" aria-hidden="true"><span class="icon-upload"></span></span>
+      <div>
+        <h2 id="review-heading">Ready to submit?</h2>
+        <p id="review-message">Nothing has been sent yet.</p>
+      </div>
+    </div>
+    <ul class="review-checklist">
+      <li>Have you saved your latest changes?</li>
+      <li>Is each file clearly labeled?</li>
+      <li>Have you included everything the judges need?</li>
+    </ul>
+    <h3 id="review-file-count"></h3>
+    <ul class="picked-files" id="review-files" aria-labelledby="review-file-count"></ul>
+    <div class="form-actions">
+      <button class="button button-secondary" type="button" id="back-to-entry" autofocus>Go back</button>
+      <button class="button button-primary" type="button" id="confirm-entry">Submit now</button>
+    </div>
+  </dialog>
 
   <footer class="site-footer frame"><span>Winter Analytics Summit 2027</span><a href="https://www.winteranalyticssummit.com/" data-was-link>Winter Analytics Summit website</a></footer>
 </body>
