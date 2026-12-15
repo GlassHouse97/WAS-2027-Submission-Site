@@ -100,6 +100,7 @@
               <h2 id="queue-heading">Review queue</h2>
               <button class="admin-text-button" id="refresh" type="button">Refresh</button>
             </div>
+            <p class="admin-queue-hint" id="queue-open-help">Opening a submission for review locks contestant edits.</p>
             <form class="admin-filters" id="filter-form" role="search" aria-label="Filter submissions">
               <div>
                 <label for="search">Search submissions</label>
@@ -135,7 +136,9 @@
         <section class="admin-card admin-detail" id="detail" aria-label="Submission details">
           <div class="admin-detail-empty" id="detail-empty">
             <h2>Submission details</h2>
-            <p>Select an entry in the review queue to open its files and score it.</p>
+            <p id="detail-instruction">Select an entry in the review queue to open its files and score it.</p>
+            <p class="admin-open-status" id="open-status" role="status"></p>
+            <p class="admin-error" id="open-error" role="alert" hidden></p>
           </div>
           <div id="detail-content" hidden>
             <div class="admin-detail-heading">
@@ -150,6 +153,8 @@
               <div><dt>Team</dt><dd id="selected-team"></dd></div>
               <div><dt>Event</dt><dd id="selected-event"></dd></div>
               <div><dt>Submitted</dt><dd id="selected-date"></dd></div>
+              <div><dt>Contestant edits</dt><dd id="selected-edit-count"></dd></div>
+              <div id="selected-edit-time" hidden><dt>Last contestant edit</dt><dd id="selected-edited-at"></dd></div>
               <div><dt>Receipt</dt><dd class="admin-receipt" id="selected-receipt"></dd></div>
             </dl>
             <section class="admin-notes" id="entrant-notes" aria-labelledby="entrant-notes-heading" hidden>
@@ -157,9 +162,16 @@
               <p id="selected-notes"></p>
             </section>
             <section class="admin-files" aria-labelledby="files-heading">
-              <h3 id="files-heading">Submitted files</h3>
+              <h3 id="files-heading">Current files</h3>
               <ul id="selected-files"></ul>
             </section>
+            <details class="admin-history admin-files" id="submission-history" hidden>
+              <summary>Previous versions</summary>
+              <p id="history-status" class="admin-field-help" role="status"></p>
+              <p id="history-error" class="admin-error" role="alert" hidden></p>
+              <button class="admin-text-button" id="retry-history" type="button" hidden>Retry loading previous versions</button>
+              <ol class="admin-history-list" id="history-versions"></ol>
+            </details>
             <form class="admin-form admin-score-form" id="review-form" method="post">
               <div class="admin-review-heading">
                 <h3>Manual scoring</h3>
@@ -202,7 +214,7 @@
 
   <dialog class="admin-card admin-delete-dialog" id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-description">
     <h2 id="delete-title">Delete submission?</h2>
-    <p id="delete-description">This permanently deletes the submission record and uploaded files for <strong id="delete-name"></strong>. The contestant’s receipt code will stop working.</p>
+    <p id="delete-description">This permanently deletes the submission record, uploaded files, and previous versions for <strong id="delete-name"></strong>. The contestant’s receipt code will stop working.</p>
     <p id="delete-error" class="admin-error" role="alert" hidden></p>
     <form class="admin-delete-actions" id="delete-form" method="dialog">
       <button class="button button-secondary" id="cancel-delete" type="button" autofocus>Cancel</button>

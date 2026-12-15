@@ -117,6 +117,7 @@
 .admin-queue-heading h2, .admin-detail h2, .admin-detail h3 { margin: 0; font-family: var(--font-heading); line-height: 1.2; }
 .admin-queue-heading h2, .admin-detail h2 { font-size: 1.35rem; }
 .admin-detail h3 { font-size: 1.05rem; }
+.admin-queue-hint { margin: .35rem 0 0; color: var(--muted); font-size: .875rem; }
 .admin-filters { display: grid; gap: .75rem; margin-top: .85rem; }
 .admin-form label,
 .admin-filters label { display: block; margin-bottom: .35rem; font-size: .875rem; font-weight: 700; }
@@ -169,6 +170,8 @@
 .admin-detail { padding: clamp(1rem, 2.5vw, 1.65rem); }
 .admin-detail-empty { padding-block: 1rem; }
 .admin-detail-empty p { margin-top: .45rem; color: var(--muted); }
+.admin-detail-empty .admin-error { color: var(--red); }
+.admin-open-status:empty { margin: 0; }
 .admin-detail-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: .75rem; }
 .admin-detail-heading .admin-status { max-inline-size: min(50%, 16rem); }
 .admin-detail-heading h2 { margin-top: .3rem; font-size: clamp(1.4rem, 2.5vw, 1.85rem); overflow-wrap: anywhere; }
@@ -179,6 +182,15 @@
 .admin-notes, .admin-files, .admin-score-form { margin-top: 1.3rem; padding-top: 1.15rem; border-top: 1px solid var(--line); }
 .admin-notes p { margin: .45rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .admin-files ul { display: grid; gap: .4rem; margin-top: .6rem; }
+.admin-history summary { cursor: pointer; font-family: var(--font-heading); font-weight: 700; }
+.admin-history .admin-error { margin-top: .6rem; }
+.admin-history-list { display: grid; gap: .75rem; margin: .7rem 0 0; padding: 0; list-style: none; }
+.admin-history-list:empty { margin: 0; }
+.admin-history-version { padding: .75rem; border: 1px solid var(--line); border-radius: .5rem; }
+.admin-history-version h4 { margin: 0; font-family: var(--font-heading); }
+.admin-history-notes { margin: .65rem 0 0; }
+.admin-history-notes dt { font-size: .875rem; font-weight: 700; }
+.admin-history-notes dd { margin: .2rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .admin-file-link { display: flex; align-items: start; justify-content: space-between; gap: .75rem; padding: .55rem .7rem; border: 1px solid var(--line); border-radius: .4rem; color: var(--action); text-decoration: none; }
 .admin-file-link:hover { background: var(--accent-soft); text-decoration: underline; }
 .admin-file-name { overflow-wrap: anywhere; }

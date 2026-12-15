@@ -37,6 +37,11 @@
       "name": "UPLOAD_RATE_LIMITER",
       "namespace_id": "27002",
       "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      "name": "RECEIPT_RATE_LIMITER",
+      "namespace_id": "27003",
+      "simple": { "limit": 120, "period": 60 }
     }
   ]
 }

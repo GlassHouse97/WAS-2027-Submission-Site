@@ -154,6 +154,7 @@ textarea.input { resize: vertical; }
 .file-input:focus-visible + .file-button { outline: 3px solid var(--action); outline-offset: 3px; }
 .picked-files { list-style: none; padding: 0; margin: .6rem 0 0; display: grid; gap: .3rem; }
 .picked-files li { display: flex; align-items: center; justify-content: space-between; gap: .5rem; background: var(--background); padding: .34rem .45rem .34rem .65rem; border-radius: 8px; font-size: .88rem; overflow-wrap: anywhere; }
+.file-actions { display: flex; gap: .4rem; flex-shrink: 0; }
 .picked-files .button { min-height: 32px; padding: .3rem .48rem; font-size: .82rem; }
 .submission-fields { display: grid; gap: 1.05rem; margin: 0; padding: 0; border: 0; min-inline-size: 0; }
 .submission-fields:disabled .file-button { opacity: .65; cursor: default; }
@@ -170,6 +171,7 @@ textarea.input { resize: vertical; }
 .submission-review h3 { font-size: 1rem; }
 .submission-review .picked-files { max-height: 30vh; overflow-y: auto; }
 .submission-review .form-actions { justify-content: flex-end; margin-top: 1.25rem; gap: .65rem; }
+.submission-review form .form-actions { margin-top: 0; }
 .inline-error { color: var(--red); font-size: .9rem; margin-top: .4rem; }
 .lookup-card .button { justify-self: start; }
 .lookup-card form { gap: .8rem; }
@@ -180,6 +182,9 @@ textarea.input { resize: vertical; }
 .receipt-code { display: block; padding: .7rem; margin-block: .9rem; border-radius: 8px; border: 1px solid #bddfcf; background: #fff; font-family: Consolas, monospace; font-size: .92rem; overflow-wrap: anywhere; user-select: all; }
 .success-actions { display: flex; flex-wrap: wrap; gap: .55rem; }
 .status-result { margin-top: 1rem; }
+.status-result .button { margin-top: .85rem; }
+.lookup-card .card-heading > div { min-width: 0; }
+.lookup-card .receipt-code { margin-bottom: 0; }
 .status-result .published-score { display: block; color: var(--ink); font-size: 1.45rem; margin: .3rem 0; }
 .status-result .score-feedback { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: .65rem; }
 
@@ -208,5 +213,7 @@ textarea.input { resize: vertical; }
   .nav-link { font-size: .875rem; }
   .snowdown-mark { width: 59px; height: 59px; font-size: 2.6rem; }
   .field-row { grid-template-columns: minmax(0, 1fr); gap: 1.05rem; }
+  .picked-files li { flex-wrap: wrap; }
+  .file-actions { margin-left: auto; }
   .portal-layout { padding-block: 16px 34px; gap: 16px; }
 }

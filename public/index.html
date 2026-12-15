@@ -31,7 +31,7 @@
           <span class="snowdown-mark" aria-hidden="true"></span>
           <p class="intro-label">2027 Submission Portal</p>
           <h1 id="page-title">Data Snowdown</h1>
-          <p>Upload your challenge results and return here to see your score after judging.</p>
+          <p>Upload your challenge results, update your entry, and see your score after judging.</p>
         </div>
       </div>
     </section>
@@ -41,8 +41,9 @@
         <div class="card-heading">
           <span class="card-icon" aria-hidden="true"><span class="icon-upload"></span></span>
           <div>
-            <h2 id="submission-title">Submit your entry</h2>
-            <p>Include every file the judges need to review your work.</p>
+            <h2 id="submission-title" tabindex="-1">Submit your entry</h2>
+            <p id="submission-description">Include every file the judges need to review your work.</p>
+            <p id="editor-description" hidden>Update files or notes before grading starts and while your event is open. Your saved entry stays in place until you confirm the changes.</p>
           </div>
         </div>
         <div class="notice" id="intake-notice" role="status">Checking whether submissions are open…</div>
@@ -50,11 +51,9 @@
 
         <form id="submission-form" hidden>
           <fieldset class="submission-fields" id="submission-fields">
-            <div class="field-row">
+            <fieldset class="submission-fields field-row" id="entrant-fields">
               <label>Full name <input class="input" name="name" autocomplete="name" maxlength="120" required></label>
               <label>Email address <input class="input" type="email" name="email" autocomplete="email" maxlength="254" required></label>
-            </div>
-            <div class="field-row">
               <label>Team name <span class="optional">Optional</span><input class="input" name="team" maxlength="120"></label>
               <div>
                 <label for="event-submission-code">Event submission code</label>
@@ -63,13 +62,14 @@
                   <button class="passcode-toggle" type="button" aria-controls="event-submission-code" aria-label="Show event submission code" data-passcode-toggle="event submission code" title="Show event submission code" hidden><span class="passcode-eye" aria-hidden="true"></span></button>
                 </div>
               </div>
-            </div>
+            </fieldset>
             <div class="file-field">
               <label class="field-label" for="files">Result files</label>
               <div class="file-drop" id="drop-zone">
                 <span class="drop-icon" aria-hidden="true"><span class="icon-upload"></span></span>
                 <div class="file-input-wrap">
                   <input id="files" class="file-input" type="file" accept=".xlsx,.xls,.csv,.tsv,.pdf,.docx,.pptx,.zip,.txt,.pbix,.png,.jpg,.jpeg" multiple aria-describedby="file-help file-types">
+                  <input id="replacement-file" type="file" hidden>
                   <label for="files" class="button button-secondary file-button">Choose files</label>
                 </div>
                 <p id="file-help">or drag them here. Up to 5 files and 20 MiB total.</p>
@@ -88,16 +88,18 @@
           <div class="form-actions">
             <button class="button button-primary" type="submit" id="submit-button" aria-haspopup="dialog">Submit entry</button>
             <button class="button button-secondary" type="button" id="edit-entry" hidden>Edit entry</button>
-            <p>Keep your receipt code to check your score later.</p>
+            <button class="button button-secondary" type="button" id="cancel-edit" hidden>Cancel edits</button>
+            <p id="receipt-help">Keep your receipt code to edit your entry or check your score.</p>
           </div>
         </form>
 
         <div id="submission-success" class="success-panel" hidden>
-          <h3>Entry received</h3>
-          <p>Save this private receipt code. You’ll need it to check your status and view your published score.</p>
+          <h3 id="success-heading">Entry received</h3>
+          <p id="success-message">Keep this receipt code private. You’ll need it to check your score or make changes with your event code.</p>
           <output class="receipt-code" id="receipt-output"></output>
           <div class="success-actions">
             <button class="button button-primary" type="button" id="copy-receipt">Copy receipt code</button>
+            <button class="button button-secondary" type="button" id="check-entry">Check status or edit</button>
             <button class="button button-secondary" type="button" id="new-entry">Submit another entry</button>
           </div>
           <p id="copy-message" class="field-help" role="status"></p>
@@ -109,22 +111,26 @@
           <div class="card-heading">
             <span class="card-icon" aria-hidden="true"><span class="icon-search"></span></span>
             <div>
-              <h2 id="lookup-title">Check your status</h2>
-              <p>Use the private receipt code from your submission.</p>
+              <h2 id="lookup-title">Check status or edit</h2>
+              <p id="lookup-description">Enter your receipt code to check your score or edit an entry before grading starts.</p>
+              <output class="receipt-code" id="editing-receipt" hidden></output>
             </div>
           </div>
           <form id="lookup-form">
-            <label>Receipt code <input name="receipt" class="input" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste your receipt code" maxlength="80" required></label>
+            <label>Receipt code <input name="receipt" class="input" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="Enter your receipt code" maxlength="80" required></label>
             <button class="button button-secondary" type="submit" id="lookup-button">Check status</button>
           </form>
           <p class="inline-error" id="lookup-error" role="alert" hidden></p>
-          <div class="status-result" id="status-result" role="status" hidden></div>
+          <div class="status-result" id="status-result" hidden>
+            <div role="status" id="status-summary"></div>
+            <button class="button button-primary" type="button" id="edit-submission" aria-haspopup="dialog" hidden>Edit submission</button>
+          </div>
         </section>
 
         <section class="review-guide" aria-labelledby="review-title">
           <h2 id="review-title">What happens next</h2>
           <ol role="list">
-            <li><span class="step-number" aria-hidden="true">1</span><div><strong>Save your receipt</strong><p>It appears as soon as your upload is accepted.</p></div></li>
+            <li><span class="step-number" aria-hidden="true">1</span><div><strong>Save your receipt</strong><p>Use it with your event code to update files and notes while your event is open and before grading begins.</p></div></li>
             <li><span class="step-number" aria-hidden="true">2</span><div><strong>The data team reviews your files</strong><p>Judges score entries manually.</p></div></li>
             <li><span class="step-number" aria-hidden="true">3</span><div><strong>Return for your score</strong><p>Check here with your receipt code after judging.</p></div></li>
           </ol>
@@ -132,6 +138,29 @@
       </aside>
     </div>
   </main>
+
+  <dialog class="portal-card submission-review" id="edit-access" aria-labelledby="access-heading" aria-describedby="access-message">
+    <div class="card-heading">
+      <div>
+        <h2 id="access-heading">Edit submission</h2>
+        <p id="access-message">Enter the current code for your event to open this entry.</p>
+      </div>
+    </div>
+    <form id="access-form">
+      <div>
+        <label for="edit-event-code">Event submission code</label>
+        <div class="passcode-input">
+          <input class="input" type="password" id="edit-event-code" name="editCode" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required autofocus>
+          <button class="passcode-toggle" type="button" aria-controls="edit-event-code" aria-label="Show event submission code" data-passcode-toggle="event submission code" title="Show event submission code" hidden><span class="passcode-eye" aria-hidden="true"></span></button>
+        </div>
+      </div>
+      <p class="inline-error" id="access-error" role="alert" hidden></p>
+      <div class="form-actions">
+        <button class="button button-secondary" type="button" id="cancel-access">Cancel</button>
+        <button class="button button-primary" type="submit" id="open-editor">Continue</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog class="portal-card submission-review" id="submission-review" aria-labelledby="review-heading" aria-describedby="review-message">
     <div class="card-heading">

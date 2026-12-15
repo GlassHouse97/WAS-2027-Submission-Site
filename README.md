@@ -53,12 +53,18 @@ Future pushes to `main` trigger Workers Builds. Run `npm run db:remote` when a r
 
 Apply `0005_submission_events.sql` before deploying multiple events. It carries the existing dashboard-managed code into **Default event**. If the site used a Cloudflare `SUBMISSION_CODE` secret instead, **Default event** uses that code until staff replace its code or pause the event. Staff can rename the default event. Earlier submissions and uploads retain their receipts and appear as **No event recorded** because the previous schema did not save an event assignment.
 
+Apply `0006_submission_edits.sql` with `npm run db:remote` **before pushing the edit feature to the deployment branch**. It adds upload tracking, edit timestamps and version history. Existing receipt codes and R2 files stay in place. Entries without an assigned event still support status checks but cannot be edited because there is no event code to verify.
+
+Uploads already in progress during this upgrade keep the older UUID receipt. After the first short receipt is issued, keep support for both formats in any rollback. A UUID-only Worker cannot look up short receipts.
+
 ## Submission and judging
 
 - Contestants enter their name, email, event code, and an optional team name and note. They can attach up to five files totaling 125 MiB (131,072,000 bytes). A single file can use the full allowance. The browser sends the files in parts to the existing private R2 bucket and shows progress. The receipt appears after all files and the entry are saved. Contestants should copy and retain it to check status and see their score.
-- Reviewers sign in at `/admin/`, search the roster, and download original files. They can record an in-review status or save a draft score, participant feedback, and internal review notes. When ready, they publish the score and participant feedback for the corresponding receipt.
-- **Manage events** lets staff create named events, each with its own code. Staff can run several events at once and rotate or pause one event independently. Choose a unique, nonblank code and copy it before saving. Codes are case-sensitive. The portal stores a hash and lets staff replace a lost code. A code assigns its event when an upload starts, so replacing a code or pausing an event only affects new uploads.
-- To clean up a test entry, open it in the review queue and choose **Delete submission**. Confirm the selected entry to remove its record, score, and uploaded files. Its receipt stops working after deletion.
+- New receipts contain eight random letters and digits, excluding I, O, 0 and 1. The form accepts either case and ignores spaces and hyphens. Older UUID receipts still work. Anyone holding a receipt can see the entry status and published results, so keep it private. The separate `RECEIPT_RATE_LIMITER` allows 120 status and editor access requests per minute per IP address. Receipts have no lifetime lookup limit.
+- To correct an entry, use **Check status or edit**, enter the receipt, select **Edit submission**, then enter the current code for the original event. Contestants may add, replace or remove files and change their notes. Identity and event stay fixed. The five-file and 125 MiB limits apply to the final selection, including retained files. **Review changes** shows what will be saved. **Save changes** keeps the original receipt and submission date.
+- Reviewers sign in at `/admin/`. **Opening a waiting entry in the queue starts grading and locks further contestant edits**, even after the reviewer closes the page. Browsing, searching and filtering the queue leave entries open. The reviewer sees the latest confirmed files, contestant edit count and time, and can download earlier files under **Previous versions**. Reviewers can save draft scores, participant feedback and internal review notes before publishing results.
+- **Manage events** lets staff create named events, each with its own code. Staff can run several events at once and rotate or pause one event independently. Choose a unique, nonblank code and copy it before saving. Codes are case-sensitive. The portal stores a hash and lets staff replace a lost code. An initial submission keeps the event assigned when its upload started. Changes to a saved entry require the event to remain active, global intake to be open and the code to be valid at save time. If review starts or another edit wins while files upload, the newer saved state takes precedence.
+- Replaced and removed files stay in private R2 for staff history. Retained files share their original storage objects across versions. Prior versions can increase total storage beyond the per-entry limit. **Delete submission** removes the current entry and its history and queues all associated files for deletion. Its receipt stops working after deletion.
 - Use the **Event** filter in the review queue to see entries for one event. **Export CSV** downloads the complete roster with the event name, draft scores, and internal notes. In D1, `submissions.event_id` references `submission_events.id`. Original files are stored in the private R2 bucket and are downloadable through the authenticated dashboard.
 
 The portal uses receipt codes for status checks. It does not email receipts or scoring updates. The staff passphrase is shared across reviewers, with sessions expiring after eight hours. Rotating `ADMIN_PASSWORD` invalidates existing staff sessions.
@@ -67,7 +73,8 @@ The portal uses receipt codes for status checks. It does not email receipts or s
 
 ```powershell
 npm run check
+npm test
 npx wrangler deploy --dry-run --outdir .wrangler/dry-run
 ```
 
-Run a synthetic entry locally to confirm upload, exact file download, private draft scoring, publication, receipt lookup, and CSV export after changes to those paths.
+`npm test` runs the Worker against disposable local D1 and R2 storage. To check the grading lock manually, open the editor in a contestant tab. Select the same submission in a staff tab, then try to save the contestant changes. The portal should keep the last confirmed version, report the lock and still allow status lookup.

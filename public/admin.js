@@ -23,12 +23,16 @@ const drafts = new Map();
 const deleteDialog = byId('delete-dialog');
 const eventSettings = byId('event-settings');
 const eventForm = byId('event-form');
+const submissionHistory = byId('submission-history');
 
 let authenticated = false;
 let records = [];
 let selected = null;
 let pageOffset = 0;
 let rosterRequest;
+let openRequest;
+let historyRequest;
+let historyLoaded = false;
 let searchTimer;
 let mutating = false;
 let deleteTarget = null;
@@ -75,6 +79,7 @@ function showSession(isAuthenticated) {
 
   if (deleteDialog.open) deleteDialog.close();
   clearEventSettings();
+  clearPendingOpen();
   rosterRequest?.abort();
   clearTimeout(searchTimer);
   records = [];
@@ -127,6 +132,7 @@ function renderQueue() {
     button.dataset.receipt = record.receipt;
     button.setAttribute('aria-pressed', String(selected?.receipt === record.receipt));
     button.setAttribute('aria-controls', 'detail');
+    button.setAttribute('aria-describedby', 'queue-open-help');
 
     const summary = document.createElement('span');
     const name = document.createElement('span');
@@ -134,7 +140,8 @@ function renderQueue() {
     name.textContent = record.name;
     const meta = document.createElement('span');
     meta.className = 'admin-row-meta';
-    meta.textContent = [submissionEventName(record), record.team, stamp(entryDate, record.submittedAt)].filter(Boolean).join(' · ');
+    const edits = record.editCount > 0 ? `${record.editCount} ${record.editCount === 1 ? 'edit' : 'edits'}` : '';
+    meta.textContent = [submissionEventName(record), record.team, stamp(entryDate, record.submittedAt), edits].filter(Boolean).join(' · ');
     summary.append(name, meta);
 
     const status = document.createElement('span');
@@ -175,7 +182,8 @@ async function loadSubmissions() {
     }
     records = result.submissions;
     const refreshed = records.find((entry) => entry.receipt === selected?.receipt);
-    if (refreshed && (refreshed.updatedAt !== selected.updatedAt || refreshed.eventName !== selected.eventName)) {
+    if (refreshed && (refreshed.updatedAt !== selected.updatedAt || refreshed.eventName !== selected.eventName
+      || refreshed.editedAt !== selected.editedAt || refreshed.editCount !== selected.editCount)) {
       selectSubmission(refreshed);
     }
     renderQueue();
@@ -215,6 +223,73 @@ function submittedFile(file) {
   return item;
 }
 
+function historyVersion({ version, savedAt, notes, files }) {
+  const item = document.createElement('li');
+  item.className = 'admin-history-version';
+  const heading = document.createElement('h4');
+  heading.textContent = `Version ${version}`;
+  const saved = document.createElement('p');
+  saved.className = 'admin-field-help';
+  saved.textContent = `Saved ${stamp(easternTime, savedAt)}`;
+  item.append(heading, saved);
+
+  if (notes) {
+    const details = document.createElement('dl');
+    details.className = 'admin-history-notes';
+    const label = document.createElement('dt');
+    label.textContent = 'Submission notes';
+    const value = document.createElement('dd');
+    value.textContent = notes;
+    details.append(label, value);
+    item.append(details);
+  }
+
+  const attachments = document.createElement('ul');
+  attachments.append(...files.map(submittedFile));
+  item.append(attachments);
+  return item;
+}
+
+function clearHistory() {
+  historyRequest?.abort();
+  historyRequest = undefined;
+  historyLoaded = false;
+  submissionHistory.open = false;
+  byId('history-status').textContent = '';
+  setMessage('history-error');
+  byId('retry-history').hidden = true;
+  byId('history-versions').replaceChildren();
+}
+
+async function loadHistory() {
+  if (!authenticated || !submissionHistory.open || !(selected?.editCount > 0) || historyRequest || historyLoaded) return;
+  const entry = selected;
+  const request = new AbortController();
+  historyRequest = request;
+  byId('history-status').textContent = 'Loading previous versions…';
+  setMessage('history-error');
+  byId('retry-history').hidden = true;
+  try {
+    const result = await api(`/api/admin/submissions/${encodeURIComponent(entry.receipt)}/history`, { signal: request.signal });
+    if (request.signal.aborted || !authenticated) return;
+    if (result.history.length !== entry.editCount) {
+      byId('history-status').textContent = '';
+      setMessage('history-error', 'This submission changed. Refresh the review queue to see its latest files and history.');
+      return;
+    }
+    byId('history-versions').replaceChildren(...result.history.map(historyVersion));
+    byId('history-status').textContent = '';
+    historyLoaded = true;
+  } catch (error) {
+    if (request.signal.aborted) return;
+    byId('history-status').textContent = '';
+    reportError(error, 'history-error');
+    if (authenticated) byId('retry-history').hidden = false;
+  } finally {
+    if (historyRequest === request) historyRequest = undefined;
+  }
+}
+
 function draftFor(entry) {
   return {
     score: entry.score == null ? '' : String(entry.score),
@@ -225,14 +300,18 @@ function draftFor(entry) {
 }
 
 function selectSubmission(entry) {
+  if (!entry || entry.receipt !== selected?.receipt || entry.editedAt !== selected?.editedAt
+    || entry.editCount !== selected?.editCount) clearHistory();
   selected = entry;
+  submissionHistory.hidden = !(entry?.editCount > 0);
   byId('detail-empty').hidden = Boolean(entry);
   byId('detail-content').hidden = !entry;
   setMessage('review-message');
   setMessage('review-error');
   byId('load-latest').hidden = true;
   if (!entry) {
-    for (const id of ['selected-name', 'selected-status', 'selected-email', 'selected-team', 'selected-event', 'selected-date', 'selected-receipt', 'selected-notes', 'maximum-score']) byId(id).textContent = '';
+    for (const id of ['selected-name', 'selected-status', 'selected-email', 'selected-team', 'selected-event', 'selected-date', 'selected-edit-count', 'selected-edited-at', 'selected-receipt', 'selected-notes', 'maximum-score']) byId(id).textContent = '';
+    byId('selected-edit-time').hidden = true;
     byId('selected-files').replaceChildren();
     byId('review-form').reset();
     return;
@@ -244,6 +323,9 @@ function selectSubmission(entry) {
   byId('selected-team').textContent = entry.team || '—';
   byId('selected-event').textContent = submissionEventName(entry);
   byId('selected-date').textContent = stamp(easternTime, entry.submittedAt);
+  byId('selected-edit-count').textContent = String(entry.editCount ?? 0);
+  byId('selected-edit-time').hidden = !entry.editedAt;
+  byId('selected-edited-at').textContent = entry.editedAt ? stamp(easternTime, entry.editedAt) : '';
   byId('selected-receipt').textContent = entry.receipt;
   byId('entrant-notes').hidden = !entry.notes;
   byId('selected-notes').textContent = entry.notes || '';
@@ -262,7 +344,7 @@ function selectSubmission(entry) {
   const conflicts = draft.updatedAt !== entry.updatedAt;
   byId('review-fields').disabled = mutating || conflicts;
   if (conflicts) {
-    setMessage('review-error', 'Another grader changed this entry. Load the saved version to discard your draft and continue.');
+    setMessage('review-error', 'This submission changed. Load the saved version to discard your draft and continue.');
     byId('load-latest').hidden = false;
   }
 }
@@ -526,7 +608,7 @@ async function saveReview(event) {
         const match = latest.submissions.find((record) => record.receipt === entry.receipt);
         if (match && selected?.receipt === entry.receipt) {
           selectSubmission(match);
-          if (!drafts.has(entry.receipt)) setMessage('review-error', 'Another grader changed this entry. The latest saved version is now open.');
+          if (!drafts.has(entry.receipt)) setMessage('review-error', 'This submission changed. Review the latest version before saving.');
         } else {
           reportError(error, 'dashboard-error');
         }
@@ -538,6 +620,63 @@ async function saveReview(event) {
     }
   } finally {
     setMutating(false);
+  }
+}
+
+function clearPendingOpen() {
+  openRequest?.controller.abort();
+  openRequest = undefined;
+  byId('detail-instruction').hidden = false;
+  byId('open-status').textContent = '';
+  setMessage('open-error');
+}
+
+async function openSubmission(button) {
+  const receipt = button.dataset.receipt;
+  if (!authenticated || mutating || deleteDialog.open || byId('signout').disabled || openRequest?.receipt === receipt) return;
+
+  clearPendingOpen();
+  selectSubmission(null);
+  byId('queue-list').querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+  byId('detail-instruction').hidden = true;
+  byId('open-status').textContent = 'Opening submission for review…';
+  const controller = new AbortController();
+  const request = { receipt, controller };
+  openRequest = request;
+
+  try {
+    const result = await api(`/api/admin/submissions/${encodeURIComponent(receipt)}/open`, {
+      method: 'POST',
+      body: {},
+      signal: controller.signal,
+    });
+    if (controller.signal.aborted || !authenticated) return;
+    const submission = result?.submission;
+    if (submission?.receipt !== receipt || submission.status === 'submitted' || !Array.isArray(submission.files)) {
+      throw new Error('The portal could not verify that the submission is ready for review.');
+    }
+    const moveFocus = document.activeElement === button || document.activeElement === document.body;
+    selectSubmission(submission);
+    records = records.map((entry) => entry.receipt === receipt ? submission : entry);
+    renderQueue();
+    if (moveFocus) byId('selected-name').focus();
+    void loadSubmissions();
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    if (error.status === 401) {
+      reportError(error, 'open-error');
+    } else if (error.status === 404) {
+      setMessage('open-error', 'This submission is no longer available.');
+      void loadSubmissions();
+    } else {
+      setMessage('open-error', 'The portal could not open this submission. Select it again to retry.');
+    }
+  } finally {
+    if (openRequest === request) {
+      openRequest = undefined;
+      byId('detail-instruction').hidden = false;
+      byId('open-status').textContent = '';
+    }
   }
 }
 
@@ -605,6 +744,7 @@ async function deleteSubmission(event) {
 
 function resetQueue() {
   clearTimeout(searchTimer);
+  clearPendingOpen();
   pageOffset = 0;
   selectSubmission(null);
   records = [];
@@ -613,6 +753,7 @@ function resetQueue() {
 }
 
 function changePage(delta) {
+  clearPendingOpen();
   pageOffset = Math.max(0, pageOffset + delta);
   selectSubmission(null);
   records = [];
@@ -622,13 +763,7 @@ function changePage(delta) {
 
 byId('queue-list').addEventListener('click', (event) => {
   const button = event.target.closest('button[data-receipt]');
-  if (!button) return;
-  const record = records.find((item) => item.receipt === button.dataset.receipt);
-  if (!record) return;
-  byId('queue-list').querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
-  button.setAttribute('aria-pressed', 'true');
-  selectSubmission(record);
-  if (window.matchMedia('(max-width: 47rem)').matches) byId('selected-name').focus();
+  if (button) void openSubmission(button);
 });
 
 byId('login-form').addEventListener('submit', async (event) => {
@@ -652,6 +787,7 @@ byId('login-form').addEventListener('submit', async (event) => {
 byId('signout').addEventListener('click', async () => {
   if (mutating || deleteDialog.open) return;
   byId('signout').disabled = true;
+  clearPendingOpen();
   try {
     await api('/api/admin/logout', { method: 'POST' });
     showSession(false);
@@ -698,6 +834,8 @@ byId('refresh').addEventListener('click', () => {
 });
 byId('previous-page').addEventListener('click', () => changePage(-pageSize));
 byId('next-page').addEventListener('click', () => changePage(pageSize));
+submissionHistory.addEventListener('toggle', () => { void loadHistory(); });
+byId('retry-history').addEventListener('click', () => { void loadHistory(); });
 byId('review-form').addEventListener('input', captureDraft);
 byId('review-form').addEventListener('submit', saveReview);
 byId('delete-submission').addEventListener('click', openDeleteDialog);

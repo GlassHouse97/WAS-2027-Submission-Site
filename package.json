@@ -4,11 +4,13 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
+    "test": "node --test tests/submission-edits.mjs",
     "check": "node --check src/index.js && node --check public/participant.js && node --check public/admin.js && node --check public/passcode.js",
     "db:local": "wrangler d1 migrations apply was-2027-submissions --local",
     "db:remote": "wrangler d1 migrations apply was-2027-submissions --remote"
   },
   "devDependencies": {
+    "miniflare": "5.20261129.0-beta",
     "wrangler": "4.170.0"
   }
 }

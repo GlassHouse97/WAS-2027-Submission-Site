@@ -13,6 +13,11 @@ const FILE_DELETION_BATCH_SIZE = 10;
 const UPLOAD_EXPIRED = "This upload session expired. Start a new submission.";
 const SESSION_SECONDS = 8 * 60 * 60;
 const MAX_PAGE_SIZE = 100;
+const RECEIPT_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const RECEIPT_LENGTH = 8;
+const EDIT_CONFLICT = "This entry was updated elsewhere. Check its status to load the latest version.";
+const EDIT_GRADED = "A reviewer has started grading this entry. Your last confirmed submission is the version being reviewed.";
+const EDIT_CLOSED = "Edits are unavailable. Check that the event is open and the event code is current.";
 const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const FILE_EXTENSION = /\.(xlsx|xls|csv|tsv|pdf|docx|pptx|zip|txt|pbix|png|jpg|jpeg)$/i;
 const STATUSES = new Set(["submitted", "in_review", "scored", "published"]);
@@ -196,11 +201,11 @@ async function findSubmissionEvent(value, env) {
     const [digest, legacy] = await Promise.all([eventCodeDigest(env.DB, code), matchesLegacyCode(code, env)]);
     // A direct primary query resolves the active event at the time the application admits an upload.
     const { results } = await env.DB.prepare(`
-      SELECT id FROM submission_events
+      SELECT id, code_digest FROM submission_events
       WHERE active = 1 AND (code_digest = ? OR (id = 1 AND code_digest IS NULL AND ? = 1))
       LIMIT 2
     `).bind(digest, Number(legacy)).all();
-    if (results.length === 1) return results[0].id;
+    if (results.length === 1) return { id: results[0].id, digest, legacy: results[0].code_digest === null };
   }
   throw new ApiError(403, "Check your submission code and try again.");
 }
@@ -311,11 +316,11 @@ async function updateEvent(request, env, rawId) {
   throw eventConflict(current.revision === revision ? "duplicate_code" : "stale_revision");
 }
 
-function checkFiles(files, maxBytes) {
-  if (!Array.isArray(files) || files.length < 1 || files.length > MAX_FILES) {
+function checkFiles(files, maxBytes, retained = []) {
+  if (!Array.isArray(files) || files.length + retained.length < 1 || files.length + retained.length > MAX_FILES) {
     throw new ApiError(400, "Attach between 1 and 5 files.");
   }
-  let totalBytes = 0;
+  let totalBytes = retained.reduce((sum, file) => sum + file.size, 0);
   return files.map((file) => {
     if (typeof file?.name !== "string" || !Number.isSafeInteger(file.size) || file.size <= 0) {
       throw new ApiError(400, "Each attachment must be a nonempty file.");
@@ -331,7 +336,7 @@ function checkFiles(files, maxBytes) {
 }
 
 async function checkDetails(details, env) {
-  const eventId = await findSubmissionEvent(details.code, env);
+  const { id: eventId } = await findSubmissionEvent(details.code, env);
   const name = checkText(details.name ?? "", "name", 120, true);
   const email = checkText(details.email ?? "", "email address", 254, true);
   if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)) throw new ApiError(400, "Enter a valid email address.");
@@ -344,43 +349,75 @@ function attachmentKey(receipt, id) {
   return `submissions/${receipt}/${id}`;
 }
 
-async function findSavedSubmission(database, receipt) {
-  return database.prepare("SELECT receipt FROM submissions WHERE receipt = ?").bind(receipt).first();
+function newReceipt() {
+  // 32 symbols, 5 independent bits per character. Exclude I, O, 0 and 1.
+  const bytes = crypto.getRandomValues(new Uint8Array(RECEIPT_LENGTH));
+  return Array.from(bytes, (byte) => RECEIPT_ALPHABET[byte & 31]).join("");
 }
 
-async function saveSubmission(database, receipt, details, files, sessionPayload) {
+function validReceipt(value, message = "No submission matches that receipt.") {
+  if (typeof value === "string") {
+    const code = value.trim();
+    if (ID_PATTERN.test(code)) return code.toLowerCase();
+    const compact = code.replace(/[\s-]/g, "").toUpperCase();
+    if (compact.length === RECEIPT_LENGTH && [...compact].every((char) => RECEIPT_ALPHABET.includes(char))) return compact;
+  }
+  throw new ApiError(404, message);
+}
+
+async function findSavedSubmission(database, uploadId) {
+  // A completion can be retried even after a later edit. Pre-upgrade uploads
+  // used the receipt itself as the session identifier.
+  return database.prepare(`
+    SELECT receipt FROM submissions WHERE initial_upload_id = ? OR receipt = ?
+    UNION ALL SELECT receipt FROM submission_history WHERE upload_id = ?
+    LIMIT 1
+  `).bind(uploadId, uploadId, uploadId).first();
+}
+
+async function saveSubmission(database, uploadId, details, files, sessionPayload) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const receipt = sessionPayload && !details.shortReceipt ? uploadId : newReceipt();
+    try {
+      const saved = await insertSubmission(database, uploadId, receipt, details, files, sessionPayload);
+      if (saved) return receipt;
+      return (await findSavedSubmission(database, uploadId))?.receipt;
+    } catch (error) {
+      // Resolve an ambiguous write by upload ID, never by a potentially colliding code.
+      const existing = await findSavedSubmission(database, uploadId);
+      if (existing) return existing.receipt;
+      if (!/UNIQUE constraint failed: submissions\.receipt\b/.test(error.message)) throw error;
+    }
+  }
+  throw new ApiError(503, "Could not assign a receipt. Try again.");
+}
+
+async function insertSubmission(database, uploadId, receipt, details, files, sessionPayload) {
   const now = new Date().toISOString();
   const guard = sessionPayload === undefined ? "" : `WHERE EXISTS (
     SELECT 1 FROM upload_sessions WHERE receipt = ? AND payload = ? AND expires_at > ?
   )`;
-  const values = sessionPayload === undefined ? [] : [receipt, sessionPayload, Date.now()];
+  const values = sessionPayload === undefined ? [] : [uploadId, sessionPayload, Date.now()];
   const statements = [
     database.prepare(`
-      INSERT INTO submissions (receipt, name, email, team, notes, submitted_at, updated_at, max_score, event_id)
-      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? ${guard}
-    `).bind(receipt, details.name, details.email, details.team, details.notes, now, now, details.maxScore, details.eventId ?? null, ...values),
+      INSERT INTO submissions (receipt, initial_upload_id, name, email, team, notes, submitted_at, updated_at, max_score, event_id)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${guard}
+    `).bind(receipt, uploadId, details.name, details.email, details.team, details.notes, now, now, details.maxScore, details.eventId ?? null, ...values),
     ...files.map(({ id, name, size }, position) => database.prepare(`
       INSERT INTO submission_files (id, receipt, position, name, size, object_key)
       SELECT ?, ?, ?, ?, ?, ? ${guard}
-    `).bind(id, receipt, position, name, size, attachmentKey(receipt, id), ...values)),
+    `).bind(id, receipt, position, name, size, attachmentKey(uploadId, id), ...values)),
   ];
   if (sessionPayload !== undefined) {
     // Only a session that also inserted its submission row can be removed by completion.
     statements.push(database.prepare(`
       DELETE FROM upload_sessions WHERE receipt = ? AND payload = ?
       AND EXISTS (SELECT 1 FROM submissions WHERE receipt = ?)
-    `).bind(receipt, sessionPayload, receipt));
+    `).bind(uploadId, sessionPayload, receipt));
   }
 
-  try {
-    const [insert] = await database.batch(statements);
-    if (insert.meta.changes === 1) return true;
-  } catch (error) {
-    // A timed-out write may still commit. Keep private objects so a committed row never loses its files.
-    if (await findSavedSubmission(database, receipt)) return true;
-    throw error;
-  }
-  return Boolean(await findSavedSubmission(database, receipt));
+  const [insert] = await database.batch(statements);
+  return insert.meta.changes === 1;
 }
 
 async function storeFile(bucket, key, file) {
@@ -408,22 +445,22 @@ async function createSubmission(request, env) {
   const rawFiles = form.getAll("files");
   if (rawFiles.some((file) => !(file instanceof File))) throw new ApiError(400, "Each attachment must be a nonempty file.");
   const files = checkFiles(rawFiles, LEGACY_UPLOAD_BYTES);
-  const receipt = crypto.randomUUID();
+  const uploadId = crypto.randomUUID();
 
   try {
     for (const [position, file] of rawFiles.entries()) {
-      await storeFile(env.FILES, attachmentKey(receipt, files[position].id), file);
+      await storeFile(env.FILES, attachmentKey(uploadId, files[position].id), file);
     }
   } catch (error) {
     try {
-      await env.FILES.delete(files.map(({ id }) => attachmentKey(receipt, id)));
+      await env.FILES.delete(files.map(({ id }) => attachmentKey(uploadId, id)));
     } catch {
       console.error("Could not clean up an incomplete upload.");
     }
     throw error;
   }
 
-  await saveSubmission(env.DB, receipt, { ...details, maxScore: settings.scoreMax }, files);
+  const receipt = await saveSubmission(env.DB, uploadId, { ...details, maxScore: settings.scoreMax }, files);
   return json({ receipt }, 201);
 }
 
@@ -443,13 +480,62 @@ async function abortUpload(env, receipt, file) {
   }
 }
 
+// The same eligibility rules apply to status, unlocking the editor and committing changes.
+const BEFORE_GRADING = "s.status = 'submitted' AND s.score IS NULL AND s.feedback = '' AND s.review_notes = ''";
+const EVENT_MATCH = "e.active = 1 AND (e.code_digest = ? OR (e.id = 1 AND e.code_digest IS NULL AND ? = 1))";
+
+async function editableEntry(env, rawReceipt, code) {
+  if (!config(env).submissionsOpen) throw new ApiError(403, EDIT_CLOSED);
+  const receipt = validReceipt(rawReceipt);
+  const event = await findSubmissionEvent(code, env);
+  // Read a single consistent version, including only attachments that belong to this receipt.
+  const [entry, attachments] = await env.DB.batch([
+    env.DB.prepare(`
+      SELECT s.updated_at, s.notes, (${BEFORE_GRADING}) AS eligible
+      FROM submissions s JOIN submission_events e ON e.id = s.event_id
+      WHERE s.receipt = ? AND s.event_id = ? AND ${EVENT_MATCH}
+    `).bind(receipt, event.id, event.digest, Number(event.legacy)),
+    env.DB.prepare(`
+      SELECT id, name, size, object_key FROM submission_files WHERE receipt = ? ORDER BY position
+    `).bind(receipt),
+  ]);
+  const row = entry.results[0];
+  if (!row) throw new ApiError(403, "Check your receipt and the event code for this entry.");
+  if (!row.eligible) throw new ApiError(409, EDIT_GRADED, {}, "edit_locked");
+  return { receipt, event, updatedAt: row.updated_at, notes: row.notes, files: attachments.results };
+}
+
+async function openEditor(request, env, rawReceipt) {
+  const { code } = await readJson(request, MAX_UPLOAD_START_BYTES);
+  const { receipt, updatedAt, notes, files } = await editableEntry(env, rawReceipt, code);
+  return json({ receipt, updatedAt, notes, files: files.map(({ id, name, size }) => ({ id, name, size })) });
+}
+
+async function prepareEdit(body, env) {
+  const entry = await editableEntry(env, body.editReceipt, body.code);
+  if (entry.updatedAt !== body.updatedAt) throw new ApiError(409, EDIT_CONFLICT, {}, "edit_stale");
+  const ids = body.keepFileIds;
+  if (!Array.isArray(ids) || ids.length > MAX_FILES || new Set(ids).size !== ids.length) {
+    throw new ApiError(400, "Choose which of the saved files to keep.");
+  }
+  const retained = ids.map((id) => {
+    const file = entry.files.find((item) => item.id === id);
+    if (!file) throw new ApiError(400, "A selected file does not belong to this submission.");
+    return file;
+  });
+  const notes = checkText(body.notes ?? entry.notes, "submission notes", 2000);
+  return { editReceipt: entry.receipt, event: entry.event, updatedAt: entry.updatedAt, notes, retained };
+}
+
 async function startUpload(request, env) {
   const settings = config(env);
   if (!settings.submissionsOpen) throw new ApiError(403, "Submissions are currently closed.");
   await rateLimit(request, env.UPLOAD_RATE_LIMITER);
   const body = await readJson(request, MAX_UPLOAD_START_BYTES);
-  const details = await checkDetails(body, env);
-  const files = checkFiles(body.files, MAX_UPLOAD_BYTES);
+  const details = Object.hasOwn(body, "editReceipt")
+    ? await prepareEdit(body, env)
+    : { ...await checkDetails(body, env), maxScore: settings.scoreMax, shortReceipt: true };
+  const files = checkFiles(body.files, MAX_UPLOAD_BYTES, details.retained);
   if (!await uploadSchemaAvailable(env.DB)) {
     throw new ApiError(503, "Large uploads are temporarily unavailable. Refresh the page and try again.");
   }
@@ -468,14 +554,15 @@ async function startUpload(request, env) {
     throw error;
   }
 
-  const payload = JSON.stringify({ ...details, maxScore: settings.scoreMax, files: uploads });
+  const payload = JSON.stringify({ ...details, files: uploads });
   const expiresAt = Date.now() + UPLOAD_TTL_MS;
   try {
     await env.DB.prepare("INSERT INTO upload_sessions (receipt, payload, expires_at) VALUES (?, ?, ?)")
       .bind(receipt, payload, expiresAt).run();
   } catch (error) {
     // Leave an uncertain write recoverable. Unstarted R2 uploads age out through R2's own lifecycle.
-    if (!await readUploadSession(env.DB, receipt)) throw error;
+    const existing = await readUploadSession(env.DB, receipt);
+    if (existing?.payload !== payload) throw error;
   }
   return json({ receipt, partSize: UPLOAD_PART_BYTES, files: files.map(({ id }) => ({ id })) }, 201);
 }
@@ -581,12 +668,72 @@ async function finishObject(env, receipt, file, parts) {
   if (stored.size !== file.size) throw new Error("Finalized attachment size does not match the manifest.");
 }
 
+async function saveEdit(env, uploadId, { payload, details }) {
+  const { editReceipt: receipt, updatedAt, event, retained, files, notes } = details;
+  if (!config(env).submissionsOpen) throw new ApiError(403, EDIT_CLOSED);
+  const db = env.DB;
+  // The legacy fallback is a Worker setting, so re-check it as well as the D1 code.
+  const legacy = event.legacy && Boolean(env.SUBMISSION_CODE)
+    && await eventCodeDigest(db, env.SUBMISSION_CODE) === event.digest;
+  const now = Date.now();
+  const savedAt = new Date(Math.max(now, Date.parse(updatedAt) + 1)).toISOString();
+  const attachments = [...retained, ...files.map(({ id, name, size }) => ({
+    id, name, size, object_key: attachmentKey(uploadId, id),
+  }))];
+
+  // The archive row is the claim on this revision. It can only be created while
+  // the event, staff lock, entry version, and unexpired session all still match.
+  // Every operation in this D1 transaction requires that claim AND its session,
+  // so a duplicate completion cannot overwrite a newer edit.
+  const claimed = `EXISTS (
+    SELECT 1 FROM submission_history h JOIN upload_sessions u ON u.receipt = h.upload_id
+    WHERE h.upload_id = ?
+  )`;
+  const [archive] = await db.batch([
+    db.prepare(`
+      INSERT INTO submission_history (upload_id, receipt, version, saved_at, notes)
+      SELECT ?, s.receipt, s.edit_count + 1, COALESCE(s.edited_at, s.submitted_at), s.notes
+      FROM submissions s JOIN submission_events e ON e.id = s.event_id
+      WHERE s.receipt = ? AND s.updated_at = ? AND s.event_id = ?
+        AND ${BEFORE_GRADING} AND ${EVENT_MATCH}
+        AND EXISTS (SELECT 1 FROM upload_sessions WHERE receipt = ? AND payload = ? AND expires_at > ?)
+    `).bind(uploadId, receipt, updatedAt, event.id, event.digest, Number(legacy), uploadId, payload, now),
+    db.prepare(`
+      INSERT INTO submission_history_files (upload_id, position, id, name, size, object_key)
+      SELECT ?, position, id, name, size, object_key FROM submission_files
+      WHERE receipt = ? AND ${claimed}
+    `).bind(uploadId, receipt, uploadId),
+    db.prepare(`DELETE FROM submission_files WHERE receipt = ? AND ${claimed}`).bind(receipt, uploadId),
+    ...attachments.map((file, position) => db.prepare(`
+      INSERT INTO submission_files (id, receipt, position, name, size, object_key)
+      SELECT ?, ?, ?, ?, ?, ? WHERE ${claimed}
+    `).bind(file.id, receipt, position, file.name, file.size, file.object_key, uploadId)),
+    db.prepare(`
+      UPDATE submissions SET notes = ?, edited_at = ?, updated_at = ?, edit_count = edit_count + 1
+      WHERE receipt = ? AND ${claimed}
+    `).bind(notes, savedAt, savedAt, receipt, uploadId),
+    db.prepare(`DELETE FROM upload_sessions WHERE receipt = ? AND ${claimed}`).bind(uploadId, uploadId),
+  ]);
+  if (archive.meta.changes === 1) return receipt;
+  const saved = await findSavedSubmission(db, uploadId);
+  if (saved) return saved.receipt;
+  const current = await db.prepare(`
+    SELECT (${BEFORE_GRADING}) AS eligible FROM submissions s
+    JOIN submission_events e ON e.id = s.event_id
+    WHERE s.receipt = ? AND e.id = ? AND ${EVENT_MATCH}
+  `).bind(receipt, event.id, event.digest, Number(legacy)).first();
+  if (!current) throw new ApiError(403, EDIT_CLOSED);
+  if (!current.eligible) throw new ApiError(409, EDIT_GRADED, {}, "edit_locked");
+  throw new ApiError(409, EDIT_CONFLICT, {}, "edit_stale");
+}
+
 async function completeUpload(request, env, rawReceipt) {
   const receipt = validId(rawReceipt, "Upload not found.");
   const manifest = await readJson(request, 64 * 1024);
   const session = await readUploadSession(env.DB, receipt);
   if (!session) {
-    if (await findSavedSubmission(env.DB, receipt)) return json({ receipt });
+    const saved = await findSavedSubmission(env.DB, receipt);
+    if (saved) return json(saved);
     throw new ApiError(410, UPLOAD_EXPIRED);
   }
   const { payload, details } = session;
@@ -601,9 +748,13 @@ async function completeUpload(request, env, rawReceipt) {
     for (const [index, file] of details.files.entries()) {
       await finishObject(env, receipt, file, parts[index]);
     }
-    if (await saveSubmission(env.DB, receipt, details, details.files, payload)) return json({ receipt });
+    const savedReceipt = details.editReceipt
+      ? await saveEdit(env, receipt, session)
+      : await saveSubmission(env.DB, receipt, details, details.files, payload);
+    if (savedReceipt) return json({ receipt: savedReceipt });
   }
-  if (await findSavedSubmission(env.DB, receipt)) return json({ receipt });
+  const saved = await findSavedSubmission(env.DB, receipt);
+  if (saved) return json(saved);
   throw new ApiError(410, UPLOAD_EXPIRED);
 }
 
@@ -624,7 +775,7 @@ async function cleanupExpiredUploads(env) {
         WHERE receipt = ? AND payload = ? AND expires_at <= ?
       `).bind(cleaning, Date.now() + UPLOAD_GRACE_MS, receipt, payload, now).run();
       if (claimed.meta.changes !== 1) continue;
-      if (!await findSavedSubmission(env.DB, receipt)) {
+      if (details.files.length && !await findSavedSubmission(env.DB, receipt)) {
         for (const file of details.files) await abortUpload(env, receipt, file);
         await env.FILES.delete(details.files.map(({ id }) => attachmentKey(receipt, id)));
       }
@@ -644,17 +795,20 @@ function validId(id, message) {
 
 async function getReceipt(env, rawReceipt) {
   const missing = "No submission matches that receipt.";
-  const receipt = validId(rawReceipt, missing);
+  const receipt = validReceipt(rawReceipt, missing);
   const row = await env.DB.prepare(`
-    SELECT receipt, submitted_at, status, max_score, score, feedback
-    FROM submissions WHERE receipt = ?
-  `).bind(receipt).first();
+    SELECT s.receipt, s.submitted_at, s.edited_at, s.status, s.max_score, s.score, s.feedback,
+      (${BEFORE_GRADING} AND e.active = 1 AND (e.code_digest IS NOT NULL OR (e.id = 1 AND ? = 1))) AS eligible
+    FROM submissions s LEFT JOIN submission_events e ON e.id = s.event_id WHERE s.receipt = ?
+  `).bind(Number(Boolean(env.SUBMISSION_CODE)), receipt).first();
   if (!row) throw new ApiError(404, missing);
 
   const published = row.status === "published";
   return json({
     receipt: row.receipt,
     submittedAt: row.submitted_at,
+    editedAt: row.edited_at,
+    canEdit: config(env).submissionsOpen && Boolean(row.eligible),
     status: row.status,
     score: published ? row.score : null,
     maxScore: row.max_score,
@@ -735,6 +889,8 @@ function serializeSubmission(row, files) {
     feedback: row.feedback,
     reviewNotes: row.review_notes,
     updatedAt: row.updated_at,
+    editedAt: row.edited_at,
+    editCount: row.edit_count,
     eventId: row.event_id,
     eventName: row.event_name,
     files: files.map(({ id, name, size }) => ({ id, name, size })),
@@ -812,9 +968,50 @@ async function listSubmissions(url, database) {
   });
 }
 
+async function openReview(database, rawReceipt) {
+  const receipt = validReceipt(rawReceipt, "Submission not found.");
+  // Claim the newest committed entry before showing its files. Reopening a
+  // review must not invalidate another grader's draft or unpublish a score.
+  const [, entry, attachments] = await database.batch([
+    database.prepare(`
+      UPDATE submissions SET status = 'in_review',
+        updated_at = MAX(?, strftime('%Y-%m-%dT%H:%M:%fZ', updated_at, '+0.001 seconds'))
+      WHERE receipt = ? AND status = 'submitted'
+    `).bind(new Date().toISOString(), receipt),
+    database.prepare(`
+      SELECT s.*, e.name AS event_name FROM submissions s
+      LEFT JOIN submission_events e ON e.id = s.event_id WHERE s.receipt = ?
+    `).bind(receipt),
+    database.prepare("SELECT id, name, size FROM submission_files WHERE receipt = ? ORDER BY position").bind(receipt),
+  ]);
+  if (!entry.results.length) throw new ApiError(404, "Submission not found.");
+  return json({ submission: serializeSubmission(entry.results[0], attachments.results) });
+}
+
+async function getHistory(database, rawReceipt) {
+  const missing = "Submission not found.";
+  const receipt = validReceipt(rawReceipt, missing);
+  const [current, versions, attachments] = await database.batch([
+    database.prepare("SELECT 1 FROM submissions WHERE receipt = ?").bind(receipt),
+    database.prepare(`
+      SELECT version, saved_at AS savedAt, notes
+      FROM submission_history WHERE receipt = ? ORDER BY version DESC
+    `).bind(receipt),
+    database.prepare(`
+      SELECT h.version, f.id, f.name, f.size
+      FROM submission_history_files f JOIN submission_history h ON h.upload_id = f.upload_id
+      WHERE h.receipt = ? ORDER BY h.version DESC, f.position
+    `).bind(receipt),
+  ]);
+  if (!current.results.length) throw new ApiError(404, missing);
+  const files = new Map(versions.results.map(({ version }) => [version, []]));
+  for (const { version, ...file } of attachments.results) files.get(version).push(file);
+  return json({ history: versions.results.map((row) => ({ ...row, files: files.get(row.version) })) });
+}
+
 async function updateSubmission(request, database, rawReceipt) {
   const missing = "Submission not found.";
-  const receipt = validId(rawReceipt, missing);
+  const receipt = validReceipt(rawReceipt, missing);
   const body = await readJson(request, 64 * 1024);
   const row = await database.prepare("SELECT * FROM submissions WHERE receipt = ?").bind(receipt).first();
   if (!row) throw new ApiError(404, missing);
@@ -826,6 +1023,9 @@ async function updateSubmission(request, database, rawReceipt) {
   const feedback = checkText(Object.hasOwn(body, "feedback") ? body.feedback : row.feedback, "feedback", 4000);
   const reviewNotes = checkText(Object.hasOwn(body, "reviewNotes") ? body.reviewNotes : row.review_notes, "review notes", 4000);
   if (!STATUSES.has(status)) throw new ApiError(400, "Choose a valid review status.");
+  if (status === "submitted" && (row.status !== "submitted" || score !== null || feedback || reviewNotes)) {
+    throw new ApiError(400, "Start grading before saving review work. Graded entries cannot return to the waiting queue.");
+  }
   if (score !== null && (
     typeof score !== "number" || !Number.isFinite(score) || score < 0 || score > row.max_score
     || Number(score.toFixed(2)) !== score
@@ -858,17 +1058,19 @@ async function cleanupDeletedFiles(env, keys) {
     if (!keys.length) return;
 
     // Retain the queue entries until storage confirms deletion. Repeating the R2 delete is safe.
-    await env.FILES.delete(keys);
-    const placeholders = keys.map(() => "?").join(", ");
+    // Prior versions can reference many files. Scheduled cleanup drains any remainder.
+    const batch = keys.slice(0, FILE_DELETION_BATCH_SIZE);
+    await env.FILES.delete(batch);
+    const placeholders = batch.map(() => "?").join(", ");
     await env.DB.prepare(`DELETE FROM pending_file_deletions WHERE object_key IN (${placeholders})`)
-      .bind(...keys).run();
+      .bind(...batch).run();
   } catch {
     console.error("Could not clean up deleted submission files.");
   }
 }
 
 async function deleteSubmission(request, env, context, rawReceipt) {
-  const receipt = validId(rawReceipt, "Submission not found.");
+  const receipt = validReceipt(rawReceipt, "Submission not found.");
   const { updatedAt } = await readJson(request, 4096);
   const revision = typeof updatedAt === "string" ? Date.parse(updatedAt) : NaN;
   if (!Number.isFinite(revision) || new Date(revision).toISOString() !== updatedAt) {
@@ -878,12 +1080,16 @@ async function deleteSubmission(request, env, context, rawReceipt) {
   const [queued, , , remaining] = await env.DB.batch([
     env.DB.prepare(`
       INSERT INTO pending_file_deletions (object_key)
-      SELECT f.object_key FROM submission_files AS f
-      JOIN submissions AS s ON s.receipt = f.receipt
-      WHERE s.receipt = ? AND s.updated_at = ?
+      SELECT f.object_key FROM (
+        SELECT object_key FROM submission_files WHERE receipt = ?
+        UNION
+        SELECT old.object_key FROM submission_history_files old
+        JOIN submission_history h ON h.upload_id = old.upload_id WHERE h.receipt = ?
+      ) f
+      WHERE EXISTS (SELECT 1 FROM submissions WHERE receipt = ? AND updated_at = ?)
       ON CONFLICT(object_key) DO NOTHING
       RETURNING object_key
-    `).bind(receipt, updatedAt),
+    `).bind(receipt, receipt, receipt, updatedAt),
     env.DB.prepare(`
       DELETE FROM submission_files WHERE receipt = ?
       AND EXISTS (SELECT 1 FROM submissions WHERE receipt = ? AND updated_at = ?)
@@ -909,7 +1115,10 @@ function attachmentHeader(name) {
 async function downloadFile(env, rawId) {
   const missing = "Attachment not found.";
   const id = validId(rawId, missing);
-  const file = await env.DB.prepare("SELECT name, object_key FROM submission_files WHERE id = ?").bind(id).first();
+  const file = await env.DB.prepare(`
+    SELECT name, object_key FROM submission_files WHERE id = ?
+    UNION ALL SELECT name, object_key FROM submission_history_files WHERE id = ? LIMIT 1
+  `).bind(id, id).first();
   if (!file) throw new ApiError(404, missing);
   const stored = await env.FILES.get(file.object_key);
   if (!stored) throw new ApiError(404, missing);
@@ -947,6 +1156,7 @@ async function exportPage(database, cursor) {
       row.receipt, row.name, row.email, row.team, row.submitted_at, row.status,
       row.score, row.max_score, row.feedback, row.review_notes, row.notes,
       files.get(row.receipt).map(({ name }) => name).join(" | "), row.updated_at, row.event_name,
+      row.edit_count, row.edited_at,
     ])).join(""),
   };
 }
@@ -955,6 +1165,7 @@ async function exportSubmissions(database) {
   const header = csvRow([
     "Receipt", "Name", "Email", "Team", "Submitted at (UTC)", "Status", "Score", "Maximum score",
     "Contestant feedback", "Internal review notes", "Contestant notes", "Attachments", "Updated at (UTC)", "Event",
+    "Contestant edits", "Last contestant edit (UTC)",
   ]);
   let page = await exportPage(database);
   const stream = new ReadableStream({
@@ -1014,6 +1225,16 @@ async function routeAdmin(request, url, env, context) {
     requireMethod(request, "GET");
     return exportSubmissions(env.DB);
   }
+  const open = /^\/api\/admin\/submissions\/([^/]+)\/open$/.exec(pathname);
+  if (open) {
+    requireMethod(request, "POST");
+    return openReview(env.DB, open[1]);
+  }
+  const history = /^\/api\/admin\/submissions\/([^/]+)\/history$/.exec(pathname);
+  if (history) {
+    requireMethod(request, "GET");
+    return getHistory(env.DB, history[1]);
+  }
   const review = /^\/api\/admin\/submissions\/([^/]+)$/.exec(pathname);
   if (review) {
     requireMethod(request, "PATCH", "DELETE");
@@ -1056,9 +1277,16 @@ async function routeApi(request, url, env, context) {
     return putUploadPart(request, env, part[1], part[2], part[3]);
   }
   if (pathname === "/api/admin" || pathname.startsWith("/api/admin/")) return routeAdmin(request, url, env, context);
+  const edit = /^\/api\/submissions\/([^/]+)\/edit$/.exec(pathname);
+  if (edit) {
+    requireMethod(request, "POST");
+    await rateLimit(request, env.RECEIPT_RATE_LIMITER);
+    return openEditor(request, env, edit[1]);
+  }
   const receipt = /^\/api\/submissions\/([^/]+)$/.exec(pathname);
   if (receipt) {
     requireMethod(request, "GET");
+    await rateLimit(request, env.RECEIPT_RATE_LIMITER);
     return getReceipt(env, receipt[1]);
   }
   throw new ApiError(404, "This endpoint does not exist.");
