@@ -219,6 +219,10 @@
 .admin-delete-dialog::backdrop { background: #1c2b4a99; }
 .admin-delete-dialog h2 { font-family: var(--font-heading); font-size: 1.45rem; }
 .admin-delete-dialog p { margin-top: .65rem; overflow-wrap: anywhere; }
+.admin-delete-phrase { background: var(--background); border: 1px solid var(--line); border-radius: .5rem; padding: .75rem; text-align: center; font-size: 1.125rem; font-weight: 700; }
+.admin-delete-phrase span { user-select: none; }
+.admin-delete-phrase code { user-select: all; }
+.admin-delete-phrase, .admin-delete-phrase code, #event-delete-name-input { font-family: Consolas, monospace; }
 .admin-event-delete-label { display: block; margin: 1rem 0 .35rem; font-size: .875rem; font-weight: 700; }
 .admin-delete-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .65rem; margin-top: 1.25rem; }
 .admin-button-danger { color: var(--paper); background: var(--red); }

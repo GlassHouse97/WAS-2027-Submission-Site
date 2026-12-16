@@ -223,10 +223,15 @@ async function checkEventCode(value, env) {
   return { digest, legacy: Number(legacy) };
 }
 
+function eventDeletionText(name) {
+  return name.replace(/\s/g, "_");
+}
+
 function serializeEvent(row, env) {
   return {
     id: row.id,
     name: row.name,
+    deleteConfirmation: eventDeletionText(row.name),
     active: Boolean(row.active),
     hasCode: row.code_digest !== null || (row.id === 1 && Boolean(env.SUBMISSION_CODE)),
     hasSubmissions: Boolean(row.has_submissions),
@@ -339,23 +344,28 @@ async function deleteEvent(request, env, rawId) {
   if (!Number.isSafeInteger(revision) || revision < 1) {
     throw new ApiError(400, "A valid event revision is required.");
   }
-  const mismatch = "Type the exact saved event name to confirm deletion.";
+  const mismatch = "Type the confirmation text with underscores and leave out the quotation marks.";
   if (typeof confirmName !== "string" || !confirmName) throw new ApiError(400, mismatch);
 
-  // Event names normally have NOCASE collation. Confirmation is case sensitive.
+  const event = await env.DB.prepare("SELECT name, revision FROM submission_events WHERE id = ?").bind(id).first();
+  if (!event) throw new ApiError(404, "Event not found.");
+  if (event.revision !== revision) throw eventConflict("stale_revision");
+  if (eventDeletionText(event.name) !== confirmName) throw new ApiError(400, mismatch);
+
+  // Different names can produce the same confirmation text. Keep the final
+  // check tied to the original event, spelling and revision.
   const deleted = await env.DB.prepare(`
     DELETE FROM submission_events
     WHERE id = ? AND revision = ? AND name = ? COLLATE BINARY
       AND NOT ${EVENT_HAS_SUBMISSIONS} AND NOT ${EVENT_HAS_UPLOADS}
     RETURNING id
-  `).bind(id, revision, confirmName, Date.now()).first();
+  `).bind(id, revision, event.name, Date.now()).first();
   if (deleted) return json({ deleted: true });
 
   const current = await env.DB.prepare(`SELECT ${EVENT_FIELDS} FROM submission_events WHERE id = ?`)
     .bind(Date.now(), id).first();
   if (!current) throw new ApiError(404, "Event not found.");
   if (current.revision !== revision) throw eventConflict("stale_revision");
-  if (current.name !== confirmName) throw new ApiError(400, mismatch);
   if (current.has_submissions) throw eventConflict("event_has_submissions");
   if (current.has_uploads) throw eventConflict("event_has_uploads");
   throw eventConflict("stale_revision");

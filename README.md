@@ -71,7 +71,7 @@ The portal uses receipt codes for status checks. It does not email receipts or s
 
 ## Delete an empty event
 
-In **Manage events**, select an event and choose **Delete event**. Review the event, choose **Continue**, then type its exact saved name in the second dialog and confirm. This permanently removes the event and its code assignment. It does not change Cloudflare variables. The same rules apply to **Default event**.
+In **Manage events**, select an event and choose **Delete event**. Review the event, choose **Continue**, then type the text between the quotes and select **Delete event**. Match the capitalization and use an underscore for each space. For **Default event**, the prompt shows `"Default_event"` and you type `Default_event` without the quotes. This permanently removes the event and its code assignment. It does not change Cloudflare variables.
 
 The Worker checks for submissions, active uploads and changes to the event again when staff confirm. If the event has entries, clear **Accept new submissions for this event** and choose **Save event** to pause it and preserve the records. For a pending upload, wait for completion or expiry and choose **Refresh events**.
 

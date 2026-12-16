@@ -406,12 +406,13 @@ function syncEventActions() {
   if (byId('event-delete-unavailable').textContent !== deletionBlock) setMessage('event-delete-unavailable', deletionBlock);
 }
 
-function eventMetadata({ id, name, active, hasCode, revision, hasSubmissions, hasUploads }) {
+function eventMetadata({ id, name, active, hasCode, revision, hasSubmissions, hasUploads, deleteConfirmation }) {
   if (!Number.isSafeInteger(id) || typeof name !== 'string' || typeof active !== 'boolean'
+    || typeof deleteConfirmation !== 'string' || !deleteConfirmation
     || typeof hasCode !== 'boolean' || !Number.isSafeInteger(revision)) {
     throw new Error('Invalid event details.');
   }
-  return { id, name, active, hasCode, revision, hasSubmissions: hasSubmissions === true, hasUploads: hasUploads === true };
+  return { id, name, active, hasCode, revision, deleteConfirmation, hasSubmissions: hasSubmissions === true, hasUploads: hasUploads === true };
 }
 
 function renderEvents() {
@@ -593,7 +594,7 @@ async function saveEvent(event) {
 
 function syncEventDeleteConfirmation() {
   byId('confirm-event-delete').disabled = mutating || !eventDeleteConfirmation.open
-    || !eventDeleteTarget || eventDeleteNameInput.value !== eventDeleteTarget.name;
+    || !eventDeleteTarget || eventDeleteNameInput.value !== eventDeleteTarget.deleteConfirmation;
 }
 
 function clearEventDeleteConfirmation() {
@@ -617,7 +618,7 @@ function openEventDelete() {
 function continueEventDelete() {
   if (!eventDeleteIntro.open || !eventDeleteTarget || mutating) return;
   eventDeleteNameInput.value = '';
-  byId('event-delete-confirm-name').textContent = eventDeleteTarget.name;
+  byId('event-delete-confirm-name').textContent = eventDeleteTarget.deleteConfirmation;
   setMessage('event-delete-error');
   eventDeleteIntro.close();
   eventDeleteConfirmation.showModal();
@@ -638,8 +639,9 @@ async function confirmEventDelete() {
   const confirm = byId('confirm-event-delete');
   const cancel = byId('cancel-event-delete-confirmation');
   if (!authenticated || !eventDeleteTarget || !eventDeleteConfirmation.open || mutating
-    || confirm.disabled || eventDeleteNameInput.value !== eventDeleteTarget.name) return;
+    || confirm.disabled || eventDeleteNameInput.value !== eventDeleteTarget.deleteConfirmation) return;
   const { id, revision, name } = eventDeleteTarget;
+  const confirmName = eventDeleteNameInput.value;
   setMutating(true);
   syncEventDeleteConfirmation();
   cancel.disabled = true;
@@ -650,7 +652,7 @@ async function confirmEventDelete() {
   try {
     const result = await api(`/api/admin/events/${id}`, {
       method: 'DELETE',
-      body: { revision, confirmName: name },
+      body: { revision, confirmName },
     });
     if (!authenticated) return;
     if (result?.deleted !== true) throw new Error('The portal could not verify the deletion.');
@@ -680,7 +682,7 @@ async function confirmEventDelete() {
       void loadEvents();
     } else if (error.status === 400) {
       eventDeleteNameInput.value = '';
-      setMessage('event-delete-error', 'Type the exact saved event name to confirm.');
+      setMessage('event-delete-error', 'Match the text between the quotes, including capitalization and underscores.');
     } else {
       setMessage('event-delete-error', 'The portal could not confirm the deletion. Try again or cancel and refresh events.');
     }

@@ -228,7 +228,7 @@
 
   <dialog class="admin-card admin-delete-dialog" id="event-delete-intro" aria-labelledby="event-delete-intro-title" aria-describedby="event-delete-intro-description">
     <h2 id="event-delete-intro-title">Delete event?</h2>
-    <p id="event-delete-intro-description">This permanently deletes <strong id="event-delete-intro-name"></strong> and disables any submission code for the event. You can pause the event to stop new entries and keep its settings.</p>
+    <p id="event-delete-intro-description">This permanently deletes “<strong id="event-delete-intro-name"></strong>” and disables its submission code. You can pause the event to stop new entries and keep its settings.</p>
     <div class="admin-delete-actions">
       <button class="button button-secondary" id="cancel-event-delete-intro" type="button" autofocus>Cancel</button>
       <button class="button button-primary" id="continue-event-delete" type="button">Continue</button>
@@ -237,10 +237,11 @@
 
   <dialog class="admin-card admin-delete-dialog" id="event-delete-confirmation" aria-labelledby="event-delete-confirm-title" aria-describedby="event-delete-confirm-description">
     <h2 id="event-delete-confirm-title">Confirm event deletion</h2>
-    <p id="event-delete-confirm-description">Type <strong id="event-delete-confirm-name"></strong> exactly as shown to confirm.</p>
+    <p id="event-delete-confirm-description">Type the text between the quotes. Match the capitalization and keep the underscores.</p>
+    <p class="admin-delete-phrase"><span aria-hidden="true">"</span><code id="event-delete-confirm-name"></code><span aria-hidden="true">"</span></p>
     <form id="event-delete-confirm-form" method="dialog">
-      <label class="admin-event-delete-label" for="event-delete-name-input">Event name</label>
-      <input class="input" type="text" id="event-delete-name-input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="event-delete-confirm-description">
+      <label class="admin-event-delete-label" for="event-delete-name-input">Confirmation text</label>
+      <input class="input" type="text" id="event-delete-name-input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="event-delete-confirm-description event-delete-confirm-name">
       <p class="admin-error" id="event-delete-error" role="alert" hidden></p>
       <div class="admin-delete-actions">
         <button class="button button-secondary" id="cancel-event-delete-confirmation" type="button" autofocus>Cancel</button>

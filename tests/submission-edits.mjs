@@ -391,7 +391,7 @@ test('staff event deletion against local D1 and R2', async (t) => {
   function deleteEvent(event, status = 200, confirmation = {}) {
     return app.admin('DELETE', `/events/${event.id}`, {
       revision: event.revision,
-      confirmName: event.name,
+      confirmName: event.deleteConfirmation,
       ...confirmation,
     }, status);
   }
@@ -401,29 +401,42 @@ test('staff event deletion against local D1 and R2', async (t) => {
     return events.find((event) => event.id === id);
   }
 
-  await t.test('requires staff, the exact name and current revision, and never reuses a deleted ID', async () => {
+  await t.test('requires staff, the exact confirmation and current revision, and never reuses a deleted ID', async () => {
     const code = 'fixture-event-to-delete';
-    const { event } = await app.admin('POST', '/events', { name: 'Empty Fixture', code }, 201);
+    const name = 'Empty  _Fixture\u00a0\u2009Round';
+    const confirmation = 'Empty___Fixture__Round';
+    const { event } = await app.admin('POST', '/events', { name, code }, 201);
+    assert.equal(event.name, name);
+    assert.equal(event.deleteConfirmation, confirmation);
     await app.request('DELETE', `/api/admin/events/${event.id}`, {
-      body: { revision: event.revision, confirmName: event.name },
+      body: { revision: event.revision, confirmName: confirmation },
       status: 401,
     });
     await deleteEvent(event, 400, { confirmName: undefined });
-    await deleteEvent(event, 400, { confirmName: event.name.toLowerCase() });
-    await deleteEvent(event, 400, { confirmName: event.name + ' ' });
+    await deleteEvent(event, 400, { confirmName: name });
+    await deleteEvent(event, 400, { confirmName: `"${confirmation}"` });
+    await deleteEvent(event, 400, { confirmName: `'${confirmation}'` });
+    await deleteEvent(event, 400, { confirmName: confirmation.toLowerCase() });
+    await deleteEvent(event, 400, { confirmName: confirmation + ' ' });
+    await deleteEvent(event, 400, { confirmName: 'Empty__Fixture__Round' });
+    await deleteEvent(event, 400, { confirmName: 'Empty___Fixture_Round' });
     assert.deepEqual(await getEvent(event.id), event);
 
+    const renamed = 'Renamed\u2003Fixture';
     const { event: current } = await app.admin('PATCH', `/events/${event.id}`, {
-      name: event.name, revision: event.revision, active: false,
+      name: renamed, revision: event.revision, active: false,
     });
-    const stale = await deleteEvent(event, 409);
+    assert.equal(current.deleteConfirmation, 'Renamed_Fixture');
+    const stale = await deleteEvent(event, 409, { confirmName: 'Renamed_Fixture' });
     assert.equal(stale.reason, 'stale_revision');
+    await deleteEvent(current, 400, { confirmName: confirmation });
     assert.deepEqual(await getEvent(event.id), current);
     assert.deepEqual(await deleteEvent(current), { deleted: true });
     assert.equal(await getEvent(event.id), undefined);
 
-    const { event: replacement } = await app.admin('POST', '/events', { name: event.name, code }, 201);
+    const { event: replacement } = await app.admin('POST', '/events', { name: renamed, code }, 201);
     assert.notEqual(replacement.id, event.id);
+    assert.equal(replacement.deleteConfirmation, 'Renamed_Fixture');
     await deleteEvent(current, 404);
     assert.deepEqual(await getEvent(replacement.id), replacement);
   });
@@ -434,11 +447,15 @@ test('staff event deletion against local D1 and R2', async (t) => {
     try {
       const defaultEvent = await getEvent(1);
       assert.ok(defaultEvent?.hasCode);
+      assert.equal(defaultEvent.name, 'Default event');
+      assert.equal(defaultEvent.deleteConfirmation, 'Default_event');
       const reserved = await app.admin('POST', '/events', {
         name: 'Uses the legacy code', code: legacyCode,
       }, 409);
       assert.equal(reserved.reason, 'duplicate_code');
-      assert.deepEqual(await deleteEvent(defaultEvent), { deleted: true });
+      await deleteEvent(defaultEvent, 400, { confirmName: 'Default event' });
+      await deleteEvent(defaultEvent, 400, { confirmName: '"Default_event"' });
+      assert.deepEqual(await deleteEvent(defaultEvent, 200, { confirmName: 'Default_event' }), { deleted: true });
       assert.equal(await getEvent(1), undefined);
 
       const { event } = await app.admin('POST', '/events', {
